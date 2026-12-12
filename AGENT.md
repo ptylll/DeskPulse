@@ -19,6 +19,8 @@
 
 构建产物位于 `src-tauri/target/`。指定 `--target` 后，产物位于对应目标目录的 `release/bundle/` 下。源码位于 `ui/`、`src-tauri/src/` 和 `src-tauri/native/`，`ui-dist/`、`node_modules/`、`dist/` 和 `src-tauri/target/` 均为生成目录。
 
+`npm run ui:build` 与 Rust 检查在 PR 上由 `.github/workflows/checks.yml` 覆盖：前端类型检查、`cargo fmt --check`、macOS 与 Windows 的 `cargo clippy -- -D warnings` 和 `cargo test`。Windows 的抓屏与热键用例需要可交互桌面会话，CI 里按名字跳过，本地仍默认执行。
+
 ## 跨平台打包
 
 | 平台 | Rust 目标 | 打包产物 |
@@ -81,7 +83,9 @@ Tauri 开发与打包钩子通过 `scripts/prepare-device-hub.mjs` 自动准备�
 - 主窗口、菜单栏和全局快捷键截图先冻结屏幕画面，再切换焦点。工作台的即时区域截图先隐藏工作台，方便截取其他内容。图像命令传输二进制 PNG 数据，OCR 使用 macOS Vision。`ui/screenshots/selection.ts` 只保存上次成功输出的选区坐标与画面尺寸。滚动片段重叠无法确定时保留待拼接图像，由用户输入重叠像素重试。
 - 主窗口状态面板和菜单栏弹窗共用 Rust 采样器。传感器读数不可用时按缺失值处理。监控视图未激活时，前端停止后台轮询。
 - 更新、主题、截图工作台、区域截图、延时截图和截图设置都收在托盘图标的右键菜单里，点击对话框项会唤起主窗口并直接弹出对应面板；标题栏只保留「选择文件夹…」。有更新时品牌图标显示红点，点击图标直接开始下载安装，红点状态同时驱动托盘「更新 · 有新版本…」文案。
-- 截图设置保存在 `app_config_dir()/capture-settings.json`，由 `src-tauri/src/settings.rs` 读写，前端只通过命令读写而不放 `localStorage`。全局快捷键在启动时注册，修改后先注销旧组合再注册新组合，注册失败要回滚到上一次可用组合；延时秒数同时决定打开截图时的等待时长和托盘菜单「延时截图 · N 秒」的标题。关闭快捷键后，其余截图入口仍需可用。macOS 与 Windows 使用同一套调整逻辑，只是原生注册实现不同。
+- 截图设置保存在 `app_config_dir()/capture-settings.json`，由 `src-tauri/src/settings.rs` 读写，前端只通过命令读写而不放 `localStorage`。文件含 `shortcut`、`delay`、`output` 三段；`output` 的目录为空时保存仍弹对话框，目录非空且开启自动保存时直接写入，文件名由模板按本地时间渲染，同名文件追加 `-2` 而不是覆盖。全局快捷键在启动时注册，修改后先注销旧组合再注册新组合，注册失败要回滚到上一次可用组合；延时秒数同时决定打开截图时的等待时长和托盘菜单「延时截图 · N 秒」的标题。关闭快捷键后，其余截图入口仍需可用。macOS 与 Windows 使用同一套调整逻辑，只是原生注册实现不同。
+- 单实例由 `tauri-plugin-single-instance` 保证，必须注册为第一个插件；重复启动只唤起主窗口后退出。开机自启走 `tauri-plugin-autostart`，状态以系统为准、不写进 JSON。日志用 `tauri-plugin-log` 写到 `app_log_dir()/DeskPulse.log`，保留 7 份；`src-tauri/src/lifecycle.rs` 提供自启、打开日志目录与诊断导出三个命令。
+- 界面尺寸与字号统一走 `ui/shared/style.css` 的 token：字号阶梯 `--text-xxs`…`--text-hero`，控件尺度 `--control-h` / `-sm` / `-xs` 与配套圆角、内边距、字号。按钮、下拉框、输入框共用同一套高度与圆角，下拉框箭头由背景渐变绘制（覆盖背景时要写 `background-color`，否则箭头会被简写重置）。新增控件一律引用 token，不再写死 px；细节见 [界面尺寸与字号](docs/UI-SYSTEM.md)。
 - 窗口保留系统标题栏与系统自带的收起/最大化/关闭按钮；标题栏颜色跟随主题：`ui/shared/theme.ts` 在每次 `applyTheme()` 时把 `--page` / `--text` 上报给 `caption::set_window_caption`，Windows 11 用 `DWMWA_CAPTION_COLOR` 上色、Windows 10 只切换深浅，macOS 为 no-op。关闭窗口仍是隐藏到托盘。
 - 天气请求向配置的服务商发送所选城市的坐标。保留本地缓存、数据来源标注及使用历史缓存的回退逻辑。
 

@@ -5,6 +5,7 @@ mod caption;
 #[cfg(any(target_os = "macos", windows))]
 mod capture;
 mod device_hub;
+mod lifecycle;
 mod scan;
 #[cfg(any(target_os = "macos", windows))]
 mod settings;
@@ -42,9 +43,10 @@ fn move_to_trash(path: &str) -> Result<(), String> {
 }
 
 /// 扫描类型：磁盘分析与缓存扫描共用同一个互斥会话。
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ScanKind {
+    #[default]
     Disk,
     Caches,
 }
@@ -84,12 +86,6 @@ struct Session {
     types: Vec<(&'static str, u64)>,
     /// 索引失效后拒绝再读，提示用户重新扫描。
     index_invalid: bool,
-}
-
-impl Default for ScanKind {
-    fn default() -> Self {
-        ScanKind::Disk
-    }
 }
 
 impl Session {
@@ -1247,11 +1243,17 @@ macro_rules! handler {
             has_capture_tools,
             capture_features,
             set_app_theme,
+            lifecycle::autostart_enabled,
+            lifecycle::set_autostart,
+            lifecycle::open_log_folder,
+            lifecycle::export_diagnostics,
             status::set_update_available,
             caption::set_window_caption,
             settings::capture_settings,
             settings::save_capture_shortcut,
             settings::save_capture_delay,
+            settings::save_capture_output,
+            settings::pick_save_directory,
             scan_folder,
             scan_progress,
             scan_children,
@@ -1286,6 +1288,30 @@ macro_rules! handler {
 
 fn main() {
     let builder = tauri::Builder::default()
+        // 单实例插件必须最先注册：第二个进程会在这里唤起已有窗口后退出。
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            log::info!("检测到重复启动，唤起主窗口");
+            if let Err(error) = status::open_main(app.clone()) {
+                log::warn!("唤起主窗口失败：{error}");
+            }
+        }))
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .targets([
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
+                        file_name: Some("DeskPulse".into()),
+                    }),
+                ])
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(7))
+                .max_file_size(2 * 1024 * 1024)
+                .level(log::LevelFilter::Info)
+                .build(),
+        )
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .manage(AppState::default())
         .manage(device_hub::Lifecycle::default())
         .manage(Arc::new(Mutex::new(status::Sampler::default())))
@@ -1295,6 +1321,12 @@ fn main() {
             app.manage(settings::SettingsState::new(settings.clone()));
             status::setup(app.handle(), settings.delay.seconds)?;
             capture::setup(app.handle(), &settings);
+            log::info!(
+                "桌面脉搏 {} 启动于 {} {}",
+                app.package_info().version,
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            );
             Ok(())
         })
         .on_window_event(|window, event| {

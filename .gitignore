@@ -21,4 +21,7 @@
 !/docs/TRAY-MENU.md
 !/docs/UPDATE-BADGE.md
 !/docs/WINDOW-CHROME.md
+!/docs/FEATURE-BACKLOG.md
+!/docs/APP-LIFECYCLE.md
+!/docs/UI-SYSTEM.md
 /src-tauri/binaries/

@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 const SETTINGS_FILE: &str = "capture-settings.json";
 const MIN_DELAY_SECONDS: u64 = 1;
 const MAX_DELAY_SECONDS: u64 = 10;
+const DEFAULT_TEMPLATE: &str = "DeskPulse-{date}-{time}";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -52,11 +54,47 @@ impl Default for DelaySetting {
     }
 }
 
+/// 截图输出偏好：目录、文件名模板与保存后的动作。
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct OutputSetting {
+    /// 空字符串表示每次保存都弹对话框。
+    pub directory: String,
+    /// 支持 {date} 与 {time} 占位符，由前端按本地时间渲染。
+    pub template: String,
+    /// 保存成功后复制到剪贴板。
+    pub auto_copy: bool,
+    /// 目录非空时直接写入，不弹对话框。
+    pub auto_save: bool,
+}
+
+impl Default for OutputSetting {
+    fn default() -> Self {
+        Self {
+            directory: String::new(),
+            template: DEFAULT_TEMPLATE.into(),
+            auto_copy: false,
+            auto_save: false,
+        }
+    }
+}
+
+impl OutputSetting {
+    fn normalized(mut self) -> Self {
+        self.directory = self.directory.trim().to_string();
+        if self.template.trim().is_empty() {
+            self.template = DEFAULT_TEMPLATE.into();
+        }
+        self
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct CaptureSettings {
     pub shortcut: ShortcutSetting,
     pub delay: DelaySetting,
+    pub output: OutputSetting,
 }
 
 impl CaptureSettings {
@@ -65,6 +103,7 @@ impl CaptureSettings {
             .delay
             .seconds
             .clamp(MIN_DELAY_SECONDS, MAX_DELAY_SECONDS);
+        self.output = self.output.normalized();
         self
     }
 }
@@ -78,6 +117,17 @@ impl SettingsState {
         Self {
             settings: Mutex::new(settings),
         }
+    }
+
+    pub fn snapshot(&self) -> Result<CaptureSettings, String> {
+        self.settings
+            .lock()
+            .map(|settings| settings.clone())
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn output(&self) -> Result<OutputSetting, String> {
+        self.snapshot().map(|settings| settings.output)
     }
 }
 
@@ -158,4 +208,75 @@ pub fn save_capture_delay(
         eprintln!("deskpulse: 刷新截图菜单失败：{error}");
     }
     store(&app, &next)
+}
+
+#[tauri::command]
+pub fn save_capture_output(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    output: OutputSetting,
+) -> Result<(), String> {
+    let next = {
+        let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
+        settings.output = output.normalized();
+        settings.clone()
+    };
+    store(&app, &next)?;
+    log::info!(
+        "保存截图输出偏好：目录={} 自动保存={} 自动复制={}",
+        if next.output.directory.is_empty() {
+            "<每次询问>"
+        } else {
+            &next.output.directory
+        },
+        next.output.auto_save,
+        next.output.auto_copy
+    );
+    Ok(())
+}
+
+/// 选一个保存目录；取消返回 None。
+#[tauri::command]
+pub async fn pick_save_directory(app: AppHandle) -> Result<Option<String>, String> {
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    app.dialog().file().pick_folder(move |path| {
+        let _ = send.try_send(path);
+    });
+    let picked = receive.recv().await.flatten();
+    Ok(picked
+        .and_then(|path| path.into_path().ok())
+        .map(|path| path.to_string_lossy().into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CaptureSettings, OutputSetting, DEFAULT_TEMPLATE};
+
+    #[test]
+    fn older_settings_files_gain_output_defaults() {
+        let text = r#"{
+            "shortcut": {"enabled": false, "code": "KeyP", "meta": true, "shift": false, "alt": false, "ctrl": false},
+            "delay": {"enabled": true, "seconds": 42}
+        }"#;
+        let settings: CaptureSettings = serde_json::from_str(text).unwrap();
+        assert!(!settings.shortcut.enabled);
+        assert_eq!(settings.shortcut.code, "KeyP");
+        // 缺失字段取默认值，延时被夹到上限。
+        let settings = settings.normalized();
+        assert_eq!(settings.delay.seconds, 10);
+        assert_eq!(settings.output.template, DEFAULT_TEMPLATE);
+        assert!(settings.output.directory.is_empty());
+        assert!(!settings.output.auto_save);
+        assert!(!settings.output.auto_copy);
+    }
+
+    #[test]
+    fn empty_template_falls_back_to_default() {
+        let output = OutputSetting {
+            template: "   ".into(),
+            ..OutputSetting::default()
+        }
+        .normalized();
+        assert_eq!(output.template, DEFAULT_TEMPLATE);
+    }
 }

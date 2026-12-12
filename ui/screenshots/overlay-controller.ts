@@ -1,4 +1,5 @@
 import { invoke, type Region } from '../shared/tauri';
+import { saveCapture } from '../shared/capture-save';
 import { paint, type Mark, type Point, type Rect } from './annotation';
 import { pixelBounds, readLastArea, rememberArea } from './selection';
 
@@ -337,8 +338,10 @@ export function mountOverlay(root: HTMLElement): () => void {
   function output(command: string) {
     return () => run(async () => {
       if (!selection) return;
-      const result = await invoke(command, await png());
-      if (command === 'save_capture' && result === false) return;
+      const result = command === 'save_capture'
+        ? await saveCapture(await png())
+        : await invoke(command, await png());
+      if (command === 'save_capture' && !result) return;
       recordSelection();
       if (command === 'edit_capture_overlay') clear();
       else await dismiss();

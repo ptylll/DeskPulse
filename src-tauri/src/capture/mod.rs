@@ -753,7 +753,7 @@ pub async fn recognize_capture(request: Request<'_>) -> Result<String, String> {
     #[cfg(windows)]
     {
         let _ = bytes;
-        return Err("Windows 版暂不支持文字识别".into());
+        Err("Windows 版暂不支持文字识别".into())
     }
     #[cfg(target_os = "macos")]
     {
@@ -775,20 +775,23 @@ pub async fn recognize_capture(request: Request<'_>) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn copy_capture(app: AppHandle, request: Request<'_>) -> Result<(), String> {
-    let bytes = image_from_request(&request)?;
+    copy_bytes(app, image_from_request(&request)?).await
+}
+
+async fn copy_bytes(app: AppHandle, bytes: Vec<u8>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        return copy_on_main(app, move || unsafe {
+        copy_on_main(app, move || unsafe {
             dl_copy_image(bytes.as_ptr(), bytes.len())
         })
-        .await;
+        .await
     }
     #[cfg(windows)]
     {
         let _ = app;
-        return tauri::async_runtime::spawn_blocking(move || win::copy_image(&bytes))
+        tauri::async_runtime::spawn_blocking(move || win::copy_image(&bytes))
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())?
     }
 }
 
@@ -799,17 +802,17 @@ pub async fn copy_recognized_text(app: AppHandle, text: String) -> Result<(), St
     }
     #[cfg(target_os = "macos")]
     {
-        return copy_on_main(app, move || unsafe {
+        copy_on_main(app, move || unsafe {
             dl_copy_text(text.as_ptr(), text.len())
         })
-        .await;
+        .await
     }
     #[cfg(windows)]
     {
         let _ = app;
-        return tauri::async_runtime::spawn_blocking(move || win::copy_text(&text))
+        tauri::async_runtime::spawn_blocking(move || win::copy_text(&text))
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())?
     }
 }
 
@@ -830,33 +833,118 @@ async fn copy_on_main(
     }
 }
 
+/// 用设置里的模板生成本次保存的文件名，占位符按本地时间替换。
+fn render_capture_name(template: &str) -> String {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let date = format!(
+        "{:04}{:02}{:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day()
+    );
+    let clock = format!("{:02}{:02}{:02}", now.hour(), now.minute(), now.second());
+    template.replace("{date}", &date).replace("{time}", &clock)
+}
+
+/// Windows 与 macOS 都不允许出现在文件名里的字符。
+const RESERVED: &str = r#"/\:*?"<>|"#;
+
+/// 清掉文件名里的路径分隔符与保留字符，并限制长度。
+fn sanitize_capture_name(name: &str) -> String {
+    let trimmed = name
+        .trim()
+        .trim_end_matches(".png")
+        .trim_end_matches(".PNG");
+    let cleaned: String = trimmed
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || RESERVED.contains(ch) {
+                '-'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let limited: String = cleaned
+        .trim_matches(|ch| ch == '.' || ch == ' ')
+        .chars()
+        .take(120)
+        .collect();
+    if limited.is_empty() {
+        "DeskPulse".into()
+    } else {
+        limited
+    }
+}
+
+/// 同名文件不覆盖，追加 -2、-3 直到不冲突。
+fn unique_capture_path(directory: &std::path::Path, stem: &str) -> std::path::PathBuf {
+    let candidate = directory.join(format!("{stem}.png"));
+    if !candidate.exists() {
+        return candidate;
+    }
+    for index in 2..1000 {
+        let next = directory.join(format!("{stem}-{index}.png"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    candidate
+}
+
 #[tauri::command]
 pub async fn save_capture(
     app: AppHandle,
     window: WebviewWindow,
+    state: State<'_, crate::settings::SettingsState>,
     request: Request<'_>,
-) -> Result<bool, String> {
+) -> Result<Option<String>, String> {
     let bytes = image_from_request(&request)?;
-    let (send, mut receive) = tauri::async_runtime::channel(1);
-    let dialog = app
-        .dialog()
-        .file()
-        .add_filter("PNG", &["png"])
-        .set_file_name("DeskPulse.png")
-        .set_parent(&window);
-    dialog.save_file(move |path| {
-        let _ = send.try_send(path);
-    });
-    let Some(path) = receive.recv().await.flatten() else {
-        return Ok(false);
+    let output = state.output()?;
+    let stem = sanitize_capture_name(&render_capture_name(&output.template));
+    let directory = output.directory.trim().to_string();
+    let usable = !directory.is_empty() && std::path::Path::new(&directory).is_dir();
+
+    let path = if output.auto_save && usable {
+        unique_capture_path(std::path::Path::new(&directory), &stem)
+    } else {
+        if output.auto_save {
+            log::warn!("截图保存目录不可用，改用对话框：{directory}");
+        }
+        let (send, mut receive) = tauri::async_runtime::channel(1);
+        let mut dialog = app
+            .dialog()
+            .file()
+            .add_filter("PNG", &["png"])
+            .set_file_name(format!("{stem}.png"))
+            .set_parent(&window);
+        if usable {
+            dialog = dialog.set_directory(&directory);
+        }
+        dialog.save_file(move |picked| {
+            let _ = send.try_send(picked);
+        });
+        let Some(picked) = receive.recv().await.flatten() else {
+            return Ok(None);
+        };
+        picked.into_path().map_err(|error| error.to_string())?
     };
-    let path = path.into_path().map_err(|error| error.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        fs::write(path, bytes).map_err(|error| error.to_string())
+
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        fs::write(&path, &bytes).map_err(|error| error.to_string())?;
+        Ok::<_, String>((bytes, path))
     })
     .await
     .map_err(|error| error.to_string())??;
-    Ok(true)
+    let (bytes, path) = bytes;
+
+    if output.auto_copy {
+        if let Err(error) = copy_bytes(app.clone(), bytes).await {
+            log::warn!("保存后复制图片失败：{error}");
+        }
+    }
+    log::info!("截图已保存：{}", path.display());
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -959,6 +1047,18 @@ mod tests {
         let (width, height, rgba) = win::decode_rgba(&bytes).unwrap();
         assert_eq!((width, height), (32, 24));
         assert_eq!(rgba.len(), 32 * 24 * 4);
+    }
+
+    #[test]
+    fn capture_names_render_placeholders_and_stay_safe() {
+        let rendered = render_capture_name("快照-{date}-{time}");
+        assert!(!rendered.contains("{date}"));
+        assert!(!rendered.contains("{time}"));
+        assert_eq!(sanitize_capture_name(&rendered), rendered);
+
+        assert_eq!(sanitize_capture_name("a/b:c"), "a-b-c");
+        assert_eq!(sanitize_capture_name("shot.png"), "shot");
+        assert_eq!(sanitize_capture_name("   "), "DeskPulse");
     }
 
     #[cfg(windows)]
