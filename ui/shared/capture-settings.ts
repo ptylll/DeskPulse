@@ -1,0 +1,149 @@
+import { isWindows } from './platform';
+import { invoke } from './tauri';
+
+export { isWindows };
+
+export interface ShortcutSetting {
+  enabled: boolean;
+  code: string;
+  meta: boolean;
+  shift: boolean;
+  alt: boolean;
+  ctrl: boolean;
+}
+
+export interface DelaySetting {
+  enabled: boolean;
+  seconds: number;
+}
+
+export interface CaptureSettings {
+  shortcut: ShortcutSetting;
+  delay: DelaySetting;
+}
+
+export const defaultShortcut: ShortcutSetting = {
+  enabled: true,
+  code: 'KeyX',
+  meta: !isWindows,
+  shift: true,
+  alt: false,
+  ctrl: isWindows,
+};
+
+export const defaultSettings: CaptureSettings = {
+  shortcut: defaultShortcut,
+  delay: { enabled: false, seconds: 3 },
+};
+
+export const delayRange = { min: 1, max: 10 } as const;
+
+/** 与 src-tauri/src/capture/mod.rs 的键码表保持一致，后端仍是最终校验方。 */
+const supportedCodes = new Set<string>([
+  'KeyA', 'KeyB', 'KeyC', 'KeyD', 'KeyE', 'KeyF', 'KeyG', 'KeyH', 'KeyI', 'KeyJ', 'KeyK', 'KeyL',
+  'KeyM', 'KeyN', 'KeyO', 'KeyP', 'KeyQ', 'KeyR', 'KeyS', 'KeyT', 'KeyU', 'KeyV', 'KeyW', 'KeyX',
+  'KeyY', 'KeyZ',
+  'Digit0', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9',
+  'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+  'Space', 'Tab', 'Enter', 'Escape',
+  'Equal', 'Minus', 'BracketLeft', 'BracketRight', 'Backquote', 'Semicolon', 'Quote', 'Backslash',
+  'Comma', 'Period', 'Slash',
+]);
+
+const keyNames: Record<string, string> = {
+  Space: '空格',
+  Tab: 'Tab',
+  Enter: '↩',
+  Escape: 'Esc',
+  ArrowLeft: '←',
+  ArrowRight: '→',
+  ArrowUp: '↑',
+  ArrowDown: '↓',
+  Equal: '=',
+  Minus: '-',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backquote: '`',
+  Semicolon: ';',
+  Quote: "'",
+  Backslash: '\\',
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+};
+
+export function keyLabel(code: string): string {
+  if (keyNames[code]) return keyNames[code];
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  return code;
+}
+
+export function isSupportedCode(code: string): boolean {
+  return supportedCodes.has(code);
+}
+
+/** macOS 用符号顺序拼出 ⌘⇧X；Windows 用 Ctrl+Alt+Shift+Win 的写法。 */
+export function shortcutLabel(shortcut: ShortcutSetting): string {
+  if (!shortcut.enabled) return '已关闭';
+  const modifiers = isWindows
+    ? [shortcut.ctrl && 'Ctrl', shortcut.alt && 'Alt', shortcut.shift && 'Shift', shortcut.meta && 'Win']
+    : [shortcut.meta && '⌘', shortcut.shift && '⇧', shortcut.alt && '⌥', shortcut.ctrl && '⌃'];
+  const keys = [...modifiers.filter(Boolean), keyLabel(shortcut.code)];
+  return keys.join(isWindows ? '+' : '');
+}
+
+export function isModifierKey(code: string): boolean {
+  return /^(Meta|Shift|Alt|Control|CapsLock|Fn)/.test(code);
+}
+
+/** 录制提示里展示当前平台可用的修饰键。 */
+export const modifierHint = isWindows ? 'Ctrl、Alt、Shift 或 Win' : '⌘、⇧、⌥ 或 ⌃';
+
+function normalize(value: Partial<CaptureSettings> | null | undefined): CaptureSettings {
+  const shortcut = { ...defaultShortcut, ...(value?.shortcut ?? {}) };
+  const delay = { ...defaultSettings.delay, ...(value?.delay ?? {}) };
+  return {
+    shortcut,
+    delay: {
+      enabled: !!delay.enabled,
+      seconds: Math.min(delayRange.max, Math.max(delayRange.min, Number(delay.seconds) || defaultSettings.delay.seconds)),
+    },
+  };
+}
+
+export async function readCaptureSettings(): Promise<CaptureSettings> {
+  try {
+    return normalize(await invoke<CaptureSettings>('capture_settings'));
+  } catch {
+    return normalize(null);
+  }
+}
+
+export async function saveShortcut(shortcut: ShortcutSetting): Promise<CaptureSettings> {
+  await invoke('save_capture_shortcut', { shortcut });
+  broadcast();
+  return readCaptureSettings();
+}
+
+export async function saveDelay(delay: DelaySetting): Promise<CaptureSettings> {
+  await invoke('save_capture_delay', { delay });
+  broadcast();
+  return readCaptureSettings();
+}
+
+const revisionKey = 'disklens.capture-settings-rev';
+
+/** 其余窗口监听 storage 事件，重新读取设置以刷新快捷键与延时文案。 */
+function broadcast(): void {
+  localStorage.setItem(revisionKey, String(Date.now()));
+}
+
+export function onCaptureSettingsChange(reload: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === revisionKey || event.key === null) reload();
+  };
+  window.addEventListener('storage', onStorage);
+  return () => window.removeEventListener('storage', onStorage);
+}

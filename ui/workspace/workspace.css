@@ -5,6 +5,20 @@
 .top > .primary { justify-self: end; }
 .brand { white-space: nowrap; display: flex; align-items: center; gap: 11px; font-weight: 750; font-size: 22px; }
 .mark { width: 28px; height: 28px; flex: none; }
+.mark-button {
+  position: relative; display: inline-flex; flex: none; width: 34px; height: 34px; padding: 3px;
+  align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 10px;
+  background: transparent; color: inherit; cursor: pointer;
+}
+.mark-button:hover:not(:disabled) { background: var(--selected); border-color: var(--line); filter: none; }
+.mark-button[aria-label] { white-space: normal; }
+.update-dot {
+  position: absolute; top: 1px; right: 1px; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--danger-dot, #e0533f); box-shadow: 0 0 0 2px var(--page);
+  animation: update-dot-pulse 1.8s ease-in-out infinite;
+}
+@keyframes update-dot-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(.82); } }
+@media (prefers-reduced-motion: reduce) { .update-dot { animation: none; } }
 main { display: grid; grid-template-columns: 220px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: 0; }
 aside { min-height: 0; background: var(--sidebar); display: grid; grid-template-rows: auto minmax(0, 1fr); border-right: 1px solid var(--line); }
 .summary { padding: 23px 19px 19px; display: grid; gap: 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }

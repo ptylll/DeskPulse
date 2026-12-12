@@ -1,57 +1,34 @@
 <script setup lang="ts">
-import { isTauri } from '@tauri-apps/api/core';
 import { relaunch } from '@tauri-apps/plugin-process';
-import { check, type DownloadEvent, type Update } from '@tauri-apps/plugin-updater';
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import type { DownloadEvent } from '@tauri-apps/plugin-updater';
+import { computed, ref } from 'vue';
 import { version } from '../../package.json';
 import { getHubSnapshot, stopHubService } from '../shared/device-hub/client';
 import { errorText } from '../shared/tauri';
+import { checkForUpdate, checking, checked, dropUpdate, error, native, releaseUpdate, update } from '../shared/updates';
 
-defineProps<{ disabled: boolean }>();
-
-const native = isTauri();
 const dialog = ref<HTMLDialogElement>();
-const update = shallowRef<Update | null>(null);
-const checking = ref(false);
-const checked = ref(false);
 const phase = ref<'download' | 'install' | 'restart'>();
 const installed = ref(false);
-const error = ref('');
 const received = ref(0);
 const total = ref<number>();
 const progress = computed(() => total.value ? Math.min(100, Math.floor(received.value / total.value * 100)) : undefined);
-let startupCheck: number;
-let disposed = false;
 
-function releaseUpdate(value?: Update | null) {
-  void value?.close().catch(() => {});
-}
-
-async function checkForUpdate() {
-  if (checking.value || phase.value || installed.value) return;
-  checking.value = true;
-  checked.value = false;
-  error.value = '';
-  try {
-    const result = await check({ timeout: 12_000 });
-    if (disposed) {
-      releaseUpdate(result);
-      return;
-    }
-    releaseUpdate(update.value);
-    update.value = result;
-    checked.value = true;
-  } catch (reason) {
-    error.value = `无法检查更新：${errorText(reason)}`;
-  } finally {
-    checking.value = false;
-  }
-}
-
-function open() {
+/**
+ * autoInstall 为真时（图标红点、托盘「更新…」）发现更新就直接下载安装，
+ * 否则只展示新版本信息，等用户点按钮。
+ */
+function open(autoInstall = false) {
   if (dialog.value?.open) return;
   dialog.value?.showModal();
-  if (!update.value && !installed.value) void checkForUpdate();
+  if (!native || installed.value || phase.value) return;
+  if (update.value) {
+    if (autoInstall) void installUpdate();
+    return;
+  }
+  void checkForUpdate().then(() => {
+    if (autoInstall && update.value) void installUpdate();
+  });
 }
 
 async function ensureSharingClosed() {
@@ -92,7 +69,7 @@ async function installUpdate() {
     if (hub.service === 'idle') await stopHubService();
     await candidate.install();
     installed.value = true;
-    update.value = null;
+    dropUpdate();
     releaseUpdate(candidate);
     await restart();
   } catch (reason) {
@@ -100,7 +77,7 @@ async function installUpdate() {
     phase.value = undefined;
     // A new check releases any package bytes retained by a failed installation.
     releaseUpdate(candidate);
-    update.value = null;
+    dropUpdate();
   }
 }
 
@@ -108,25 +85,10 @@ function cancel(event: Event) {
   if (phase.value) event.preventDefault();
 }
 
-onMounted(() => {
-  if (native) startupCheck = window.setTimeout(() => {
-    if (!checked.value && !error.value) void checkForUpdate();
-  }, 1800);
-});
-onBeforeUnmount(() => {
-  disposed = true;
-  window.clearTimeout(startupCheck);
-  releaseUpdate(update.value);
-});
+defineExpose({ open });
 </script>
 
 <template>
-  <button v-if="native" type="button" aria-haspopup="dialog" :disabled="disabled"
-    :aria-label="update ? '有新版本，查看更新' : '检查更新'"
-    :title="update ? `可更新至 v${update.version}` : '检查更新'"
-    :class="{ 'has-update': update }" @click="open">
-    更新<span v-if="update" class="update-dot" aria-hidden="true"></span>
-  </button>
   <dialog ref="dialog" class="update-dialog" aria-labelledby="update-title" @cancel="cancel">
     <h2 id="update-title">软件更新</h2>
     <p>当前版本 v{{ version }}</p>
@@ -155,8 +117,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.has-update { color: var(--accent); border-color: var(--accent-line); }
-.update-dot { display: inline-block; vertical-align: top; width: 5px; height: 5px; margin-left: 3px; border-radius: 50%; background: currentColor; }
 .update-dialog progress { width: 100%; accent-color: var(--accent); }
 .update-notes { white-space: pre-wrap; overflow: auto; max-height: min(180px, 36vh); padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--input); }
 .update-error { color: var(--danger-text); }

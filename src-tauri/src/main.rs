@@ -1,9 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(any(target_os = "macos", windows))]
+mod caption;
+#[cfg(any(target_os = "macos", windows))]
 mod capture;
 mod device_hub;
 mod scan;
+#[cfg(any(target_os = "macos", windows))]
+mod settings;
 mod status;
 mod store;
 
@@ -1200,6 +1204,23 @@ fn has_capture_tools() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 
+#[derive(serde::Serialize)]
+struct CaptureFeatures {
+    ocr: bool,
+    window: bool,
+    system_area: bool,
+}
+
+/// 截图工作台按能力显示按钮：Windows 目前只有主屏幕与固定区域。
+#[tauri::command]
+fn capture_features() -> CaptureFeatures {
+    CaptureFeatures {
+        ocr: cfg!(target_os = "macos"),
+        window: cfg!(target_os = "macos"),
+        system_area: cfg!(target_os = "macos"),
+    }
+}
+
 #[tauri::command]
 fn set_app_theme(app: AppHandle, preference: &str, dark: bool) -> Result<(), String> {
     let theme = match preference {
@@ -1224,7 +1245,13 @@ macro_rules! handler {
             device_hub::hub_offer_files,
             has_native_tools,
             has_capture_tools,
+            capture_features,
             set_app_theme,
+            status::set_update_available,
+            caption::set_window_caption,
+            settings::capture_settings,
+            settings::save_capture_shortcut,
+            settings::save_capture_delay,
             scan_folder,
             scan_progress,
             scan_children,
@@ -1262,10 +1289,12 @@ fn main() {
         .manage(AppState::default())
         .manage(device_hub::Lifecycle::default())
         .manage(Arc::new(Mutex::new(status::Sampler::default())))
+        .manage(capture::CaptureState::default())
         .setup(|app| {
-            status::setup(app.handle())?;
-            #[cfg(any(target_os = "macos", windows))]
-            capture::setup(app.handle());
+            let settings = settings::load(app.handle());
+            app.manage(settings::SettingsState::new(settings.clone()));
+            status::setup(app.handle(), settings.delay.seconds)?;
+            capture::setup(app.handle(), &settings);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1277,28 +1306,25 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
-    #[cfg(any(target_os = "macos", windows))]
-    let builder = builder
-        .manage(capture::CaptureState::default())
-        .invoke_handler(handler![
-            capture::open_capture,
-            capture::capture_screen,
-            capture::start_capture_overlay,
-            capture::take_capture_overlay,
-            capture::close_capture_overlay,
-            capture::edit_capture_overlay,
-            capture::set_capture_overlay_region,
-            capture::take_capture_scroll_region,
-            capture::capture_display_size,
-            capture::capture_shortcut,
-            capture::take_capture,
-            capture::recognize_capture,
-            capture::copy_capture,
-            capture::copy_recognized_text,
-            capture::save_capture,
-            capture::pin_capture,
-            capture::take_pin
-        ]);
+    let builder = builder.invoke_handler(handler![
+        capture::open_capture,
+        capture::capture_screen,
+        capture::start_capture_overlay,
+        capture::take_capture_overlay,
+        capture::close_capture_overlay,
+        capture::edit_capture_overlay,
+        capture::set_capture_overlay_region,
+        capture::take_capture_scroll_region,
+        capture::capture_display_size,
+        capture::capture_shortcut,
+        capture::take_capture,
+        capture::recognize_capture,
+        capture::copy_capture,
+        capture::copy_recognized_text,
+        capture::save_capture,
+        capture::pin_capture,
+        capture::take_pin
+    ]);
 
     builder
         .run(tauri::generate_context!())

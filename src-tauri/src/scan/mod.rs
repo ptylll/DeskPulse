@@ -560,7 +560,9 @@ fn build_index(
         ));
     }
     let root_device = device(&meta);
-    let mut seen = HashSet::new();
+    // Windows 分支不使用 seen，显式标注类型以满足类型推断。
+    #[cfg_attr(windows, allow(unused_mut, unused_variables))]
+    let mut seen: HashSet<(u64, u64)> = HashSet::new();
     let mut stack = vec![Frame {
         node: node_for(root, 0, true),
         pending: open_dir(root).map_err(DirError::into_io)?,

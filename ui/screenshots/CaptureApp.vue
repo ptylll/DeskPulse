@@ -50,7 +50,7 @@ onBeforeUnmount(() => dispose?.());
             <option value="scroll">拼接滚动片段</option>
           </select>
         </label>
-        <label class="delay"><input id="delay" type="checkbox"> 延时 3 秒</label>
+        <label class="delay"><input id="delay" type="checkbox"> 延时 <span id="delay-seconds">3</span> 秒</label>
         <label id="overlap-control" hidden>重叠像素
           <input id="overlap" type="number" min="0" step="1" placeholder="自动">
         </label>

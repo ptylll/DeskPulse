@@ -53,6 +53,8 @@ bool dl_copy_text(const unsigned char *bytes, size_t length) {
 }
 
 static void (*hotkey_callback)(void);
+static EventHotKeyRef capture_key_ref;
+static EventHandlerRef capture_handler_ref;
 
 static OSStatus handle_hotkey(EventHandlerCallRef next, EventRef event, void *context) {
     (void)next;
@@ -67,21 +69,35 @@ static OSStatus handle_hotkey(EventHandlerCallRef next, EventRef event, void *co
     return noErr;
 }
 
-bool dl_register_capture_hotkey(void (*callback)(void)) {
-    static EventHotKeyRef key_ref;
-    static EventHandlerRef handler_ref;
-    if (key_ref) return true;
-    EventTypeSpec type = { kEventClassKeyboard, kEventHotKeyPressed };
-    if (InstallEventHandler(GetApplicationEventTarget(), handle_hotkey, 1, &type, NULL, &handler_ref) != noErr) {
-        return false;
+// Re-registering is required whenever the user changes the shortcut in settings.
+bool dl_set_capture_hotkey(uint32_t keycode, uint32_t modifiers, void (*callback)(void)) {
+    hotkey_callback = callback;
+    if (!capture_handler_ref) {
+        EventTypeSpec type = { kEventClassKeyboard, kEventHotKeyPressed };
+        if (InstallEventHandler(GetApplicationEventTarget(), handle_hotkey, 1, &type, NULL,
+                                &capture_handler_ref) != noErr) {
+            capture_handler_ref = NULL;
+            return false;
+        }
+    }
+    if (capture_key_ref) {
+        UnregisterEventHotKey(capture_key_ref);
+        capture_key_ref = NULL;
     }
     EventHotKeyID id = { 0x444c534e, 1 };
-    if (RegisterEventHotKey(kVK_ANSI_X, cmdKey | shiftKey, id, GetApplicationEventTarget(), 0, &key_ref) != noErr) {
-        RemoveEventHandler(handler_ref);
+    if (RegisterEventHotKey(keycode, modifiers, id, GetApplicationEventTarget(), 0,
+                            &capture_key_ref) != noErr) {
+        capture_key_ref = NULL;
         return false;
     }
-    hotkey_callback = callback;
     return true;
+}
+
+void dl_clear_capture_hotkey(void) {
+    if (capture_key_ref) {
+        UnregisterEventHotKey(capture_key_ref);
+        capture_key_ref = NULL;
+    }
 }
 
 

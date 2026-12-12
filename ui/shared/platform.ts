@@ -1,0 +1,2 @@
+export const isWindows = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
+export const isMac = typeof navigator !== 'undefined' && /Macintosh|Mac OS X/i.test(navigator.userAgent);
