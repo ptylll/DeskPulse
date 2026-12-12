@@ -80,6 +80,9 @@ jobs:
         with:
           components: clippy
 
+      - name: Install clippy for the pinned toolchain
+        run: rustup component add clippy --toolchain "$(rustup show active-toolchain | awk '{print $1}')"
+
       - name: Cache Rust
         uses: actions/cache@v4
         with:
@@ -121,6 +124,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+
+      - name: Install clippy for the pinned toolchain
+        run: rustup component add clippy --toolchain "$(rustup show active-toolchain | awk '{print $1}')"
 
       - name: Cache Rust
         uses: actions/cache@v4
