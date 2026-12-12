@@ -65,6 +65,7 @@ unsafe fn set<T>(hwnd: windows_sys::Win32::Foundation::HWND, attribute: i32, val
 }
 
 /// `#rrggbb` → Windows 的 COLORREF（0x00BBGGRR）。
+#[cfg(windows)]
 fn colorref(value: &str) -> Option<u32> {
     let hex = value.trim().strip_prefix('#')?;
     if hex.len() != 6 || !hex.chars().all(|digit| digit.is_ascii_hexdigit()) {
@@ -74,7 +75,7 @@ fn colorref(value: &str) -> Option<u32> {
     Some(channel(0..2)? | (channel(2..4)? << 8) | (channel(4..6)? << 16))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::colorref;
 

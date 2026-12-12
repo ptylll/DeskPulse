@@ -285,7 +285,7 @@ fn snapshot_overlay(mode: OverlayCapture, seconds: u64) -> ImageResult {
             return read_capture_png(&path);
         }
         // Let the system screenshot service present its normal permission handling.
-        return read_screen("display", false, seconds, None);
+        read_screen("display", false, seconds, None)
     }
     #[cfg(windows)]
     {

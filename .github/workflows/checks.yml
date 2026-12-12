@@ -80,6 +80,9 @@ jobs:
         with:
           components: clippy
 
+      - name: Install clippy for the pinned toolchain
+        run: rustup component add clippy --toolchain "$(rustup show active-toolchain | awk '{print $1}')"
+
       - name: Cache Rust
         uses: actions/cache@v4
         with:
@@ -88,6 +91,12 @@ jobs:
             ~/.cargo/git
             src-tauri/target
           key: ${{ runner.os }}-cargo-check-${{ hashFiles('**/Cargo.lock') }}
+
+      # Tauri 打包校验需要 device-hub 的 sidecar 二进制，正式构建由 beforeBuildCommand 生成。
+      - name: Prepare Device Hub sidecar
+        run: node scripts/prepare-device-hub.mjs
+        env:
+          TAURI_ENV_DEBUG: 'true'
 
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
@@ -122,6 +131,9 @@ jobs:
         with:
           components: clippy
 
+      - name: Install clippy for the pinned toolchain
+        run: rustup component add clippy --toolchain "$(rustup show active-toolchain | awk '{print $1}')"
+
       - name: Cache Rust
         uses: actions/cache@v4
         with:
@@ -130,6 +142,12 @@ jobs:
             ~/.cargo/git
             src-tauri/target
           key: ${{ runner.os }}-cargo-check-${{ hashFiles('**/Cargo.lock') }}
+
+      # Tauri 打包校验需要 device-hub 的 sidecar 二进制，正式构建由 beforeBuildCommand 生成。
+      - name: Prepare Device Hub sidecar
+        run: node scripts/prepare-device-hub.mjs
+        env:
+          TAURI_ENV_DEBUG: 'true'
 
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings

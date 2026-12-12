@@ -228,7 +228,7 @@ mod tests {
         );
 
         let link = home.join("Library/Caches/linked");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        std::os::unix::fs::symlink(outside, &link).unwrap();
         assert_eq!(check(&home, &link), Err(GuardReject::Symlink));
     }
 
