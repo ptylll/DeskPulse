@@ -3,7 +3,10 @@ pub(crate) mod weather;
 use serde::Serialize;
 use std::{
     ffi::{c_char, CStr},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -406,16 +409,110 @@ pub fn set_brand_theme(app: &AppHandle, dark: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn setup(app: &AppHandle) -> tauri::Result<()> {
+fn capture_seconds_label(seconds: u64) -> String {
+    format!("延时截图 · {seconds} 秒")
+}
+
+/// 「更新…」在检测到新版本后变成「更新 · 有新版本…」，点一下即开始安装。
+fn update_label(available: bool) -> &'static str {
+    if available {
+        "更新 · 有新版本…"
+    } else {
+        "更新…"
+    }
+}
+
+fn tray_tooltip(available: bool) -> &'static str {
+    if available {
+        "桌面脉搏 · 有新版本"
+    } else {
+        "桌面脉搏 状态"
+    }
+}
+
+fn build_menu(
+    app: &AppHandle,
+    seconds: u64,
+    update_available: bool,
+) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(app, "open", "打开 桌面脉搏", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 桌面脉搏", true, None::<&str>)?;
-    #[cfg(any(target_os = "macos", windows))]
     let capture = MenuItem::with_id(app, "capture", "截图工作台", true, None::<&str>)?;
-    #[cfg(any(target_os = "macos", windows))]
     let quick = MenuItem::with_id(app, "quick-capture", "区域截图", true, None::<&str>)?;
-    #[cfg(any(target_os = "macos", windows))]
-    let delayed = MenuItem::with_id(app, "menu-capture", "延时截图 · 3 秒", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &capture, &quick, &delayed, &quit])?;
+    let delayed = MenuItem::with_id(
+        app,
+        "menu-capture",
+        capture_seconds_label(seconds),
+        true,
+        None::<&str>,
+    )?;
+    let update = MenuItem::with_id(
+        app,
+        "update",
+        update_label(update_available),
+        true,
+        None::<&str>,
+    )?;
+    let theme = MenuItem::with_id(app, "theme", "主题…", true, None::<&str>)?;
+    let capture_settings =
+        MenuItem::with_id(app, "capture-settings", "截图设置…", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &update,
+            &theme,
+            &capture,
+            &quick,
+            &delayed,
+            &capture_settings,
+            &quit,
+        ],
+    )?;
+    Ok(menu)
+}
+
+static MENU_SECONDS: AtomicU64 = AtomicU64::new(3);
+static UPDATE_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// 按当前延时秒数与更新状态重建托盘菜单；两端同一份结构和文案。
+fn refresh_menu(app: &AppHandle) -> Result<(), String> {
+    let seconds = MENU_SECONDS.load(Ordering::Relaxed);
+    let available = UPDATE_AVAILABLE.load(Ordering::Relaxed);
+    let menu = build_menu(app, seconds, available).map_err(|error| error.to_string())?;
+    let tray = app.tray_by_id("status").ok_or("状态栏不可用")?;
+    tray.set_menu(Some(menu))
+        .map_err(|error| error.to_string())?;
+    tray.set_tooltip(Some(tray_tooltip(available)))
+        .map_err(|error| error.to_string())
+}
+
+/// 延时秒数变化后重建托盘菜单，让「延时截图 · N 秒」与实际等待时长一致。
+pub fn refresh_capture_menu(app: &AppHandle, seconds: u64) -> Result<(), String> {
+    MENU_SECONDS.store(seconds, Ordering::Relaxed);
+    refresh_menu(app)
+}
+
+/// 前端检查到新版本后调用：改菜单文案与提示，不参与是否真的可更新的判断。
+#[tauri::command]
+pub fn set_update_available(app: AppHandle, available: bool) -> Result<(), String> {
+    if UPDATE_AVAILABLE.swap(available, Ordering::Relaxed) == available {
+        return Ok(());
+    }
+    refresh_menu(&app)
+}
+
+/// 托盘右键菜单是这些面板的统一入口：先拉起主窗口，再通知它打开对应对话框。
+fn open_main_panel(app: &AppHandle, event: &str) {
+    let _ = open_main(app.clone());
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval(format!("window.dispatchEvent(new Event('{event}'))"));
+    }
+}
+
+pub fn setup(app: &AppHandle, delay_seconds: u64) -> tauri::Result<()> {
+    MENU_SECONDS.store(delay_seconds, Ordering::Relaxed);
+    let menu = build_menu(app, delay_seconds, false)?;
     let tray = TrayIconBuilder::with_id("status");
     #[cfg(target_os = "macos")]
     let tray = tray.icon_templated(Image::from_bytes(include_bytes!("../../icons/tray.png"))?);
@@ -423,21 +520,21 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let tray = tray.icon(Image::from_bytes(include_bytes!(
         "../../icons/tray-windows.png"
     ))?);
-    tray.tooltip("桌面脉搏 状态")
+    tray.tooltip(tray_tooltip(false))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => {
                 let _ = open_main(app.clone());
             }
-            #[cfg(any(target_os = "macos", windows))]
             "capture" => {
                 let _ = crate::capture::open_capture(app.clone());
             }
-            #[cfg(any(target_os = "macos", windows))]
             "quick-capture" => crate::capture::quick_capture(app.clone(), false),
-            #[cfg(any(target_os = "macos", windows))]
             "menu-capture" => crate::capture::quick_capture(app.clone(), true),
+            "update" => open_main_panel(app, "disklens-open-update"),
+            "theme" => open_main_panel(app, "disklens-open-theme"),
+            "capture-settings" => open_main_panel(app, "disklens-open-settings"),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -500,6 +597,15 @@ pub fn window_event(window: &tauri::Window, event: &WindowEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_state_drives_tray_labels() {
+        assert_eq!(update_label(false), "更新…");
+        assert_eq!(update_label(true), "更新 · 有新版本…");
+        assert_eq!(tray_tooltip(false), "桌面脉搏 状态");
+        assert_eq!(tray_tooltip(true), "桌面脉搏 · 有新版本");
+        assert_eq!(capture_seconds_label(5), "延时截图 · 5 秒");
+    }
 
     #[test]
     fn samples_host_telemetry() {

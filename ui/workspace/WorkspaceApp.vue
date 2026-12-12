@@ -3,12 +3,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DashboardPage from './DashboardPage.vue';
 import CleanupDialog from './CleanupDialog.vue';
 import ThemeDialog from './ThemeDialog.vue';
+import SettingsDialog from './SettingsDialog.vue';
 import UpdateDialog from './UpdateDialog.vue';
 import TransferPage from './transfer/TransferPage.vue';
 import BrandMark from '../shared/BrandMark.vue';
 import { number, size } from '../shared/format';
 import { readTheme, syncNativeTheme } from '../shared/theme';
 import { errorText, invoke, listen, type UnlistenFn } from '../shared/tauri';
+import { hasUpdate, startUpdateWatch, updateVersion } from '../shared/updates';
 import { buildTreemap, cacheBlockReason, completenessNote, incomplete, totalOf,
   type BatchCleanupResult, type CacheApp, type CleanupOutcome, type CleanupPlan, type CleanupProgress,
   type Entry, type LargeFile, type LargeFileList, type PlanItem, type ScanFinished, type ScanOptions,
@@ -694,22 +696,29 @@ async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
 }
 
 const nativeTools = ref(false);
-const captureTools = ref(false);
 const themeDialog = ref<InstanceType<typeof ThemeDialog>>();
+const settingsDialog = ref<InstanceType<typeof SettingsDialog>>();
+const updateDialog = ref<InstanceType<typeof UpdateDialog>>();
 
 const openDashboard = () => switchPage('dashboard');
+const openSettings = () => void settingsDialog.value?.open();
+const openTheme = () => void themeDialog.value?.open();
+const openUpdate = () => void updateDialog.value?.open(true);
 let observer: ResizeObserver;
 let unmounted = false;
 const unlisteners: UnlistenFn[] = [];
 onMounted(() => {
   syncNativeTheme(readTheme());
+  startUpdateWatch();
   void invoke<boolean>('has_native_tools').then(value => { nativeTools.value = value; }).catch(() => {});
-  void invoke<boolean>('has_capture_tools').then(value => { captureTools.value = value; }).catch(() => {});
   void invoke<ScanOptions>('scan_options').then(value => {
     options.value = value;
     if (!diskState.value.threshold) diskState.value.threshold = value.default_threshold;
   }).catch(() => {});
   window.addEventListener('disklens-open-status', openDashboard);
+  window.addEventListener('disklens-open-settings', openSettings);
+  window.addEventListener('disklens-open-theme', openTheme);
+  window.addEventListener('disklens-open-update', openUpdate);
   // 启动即扫描个人目录；已有扫描在跑时只接管观察，不重复发起。
   void subscribeScan().then(running => {
     if (!running && !unmounted) void scan(null, false);
@@ -732,6 +741,9 @@ onBeforeUnmount(() => {
   unmounted = true;
   unlisteners.splice(0).forEach(unlisten => unlisten());
   window.removeEventListener('disklens-open-status', openDashboard);
+  window.removeEventListener('disklens-open-settings', openSettings);
+  window.removeEventListener('disklens-open-theme', openTheme);
+  window.removeEventListener('disklens-open-update', openUpdate);
   observer?.disconnect();
   document.body.classList.remove('cache-mode');
 });
@@ -740,7 +752,16 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
 
 <template>
   <header class="top">
-    <div class="brand"><BrandMark class="mark" />桌面脉搏</div>
+    <div class="brand">
+      <button id="update-badge" type="button" class="mark-button" :class="{ 'has-update': hasUpdate }"
+        :aria-label="hasUpdate ? `有新版本 v${updateVersion}，点击立即更新` : '检查更新'"
+        :title="hasUpdate ? `有新版本 v${updateVersion}，点击立即更新` : '检查更新'"
+        @click="openUpdate">
+        <BrandMark class="mark" />
+        <span v-if="hasUpdate" class="update-dot" aria-hidden="true"></span>
+      </button>
+      <span>桌面脉搏</span>
+    </div>
     <nav aria-label="工作区">
       <button id="analyze" :aria-pressed="page === 'disk'" :data-scanning="scanNav === 'disk' || undefined"
         :aria-busy="scanNav === 'disk' || undefined" :title="scanNav === 'disk' ? (scanCurrent || '正在扫描') : undefined"
@@ -753,15 +774,12 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
       <button id="transfer-tab" :aria-pressed="page === 'transfer'" @click="switchPage('transfer')">互传</button>
     </nav>
     <div class="main-header-actions">
-      <UpdateDialog :disabled="false" />
-      <button id="theme-open" type="button" aria-haspopup="dialog" @click="themeDialog?.open()">主题</button>
-      <button v-if="captureTools" id="capture-open"
-        :title="nativeTools ? '框选当前画面 · ⌘⇧X' : '框选当前画面'"
-        @click="command('start_capture_overlay', { delayed: false })">截图</button>
       <button v-show="diskVisible" id="choose" class="primary" :disabled="diskBusy" @click="choose">选择文件夹…</button>
     </div>
   </header>
+  <UpdateDialog ref="updateDialog" />
   <ThemeDialog ref="themeDialog" />
+  <SettingsDialog ref="settingsDialog" />
   <div v-show="cached && apps.length" id="cache-app" class="cache-apps" role="group" aria-label="筛选应用">
     <button v-for="app in filters" :key="app.name" type="button" :disabled="diskBusy" :data-app="app.name"
       :data-empty="app.candidates === 0" :aria-pressed="app.name === filter"

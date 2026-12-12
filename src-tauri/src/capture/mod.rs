@@ -3,7 +3,7 @@ use std::{
     fs,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex,
+        Mutex, OnceLock,
     },
     time::Duration,
 };
@@ -12,7 +12,6 @@ use std::{
     ffi::{c_char, c_void, CStr, CString},
     os::unix::ffi::OsStrExt,
     process::Command,
-    sync::OnceLock,
 };
 use tauri::{
     ipc::{InvokeBody, Request, Response},
@@ -20,13 +19,16 @@ use tauri::{
 };
 use tauri_plugin_dialog::DialogExt;
 
-const MAX_BYTES: usize = 75 * 1024 * 1024;
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
-#[cfg(target_os = "macos")]
-static APP: OnceLock<AppHandle> = OnceLock::new();
+use crate::settings::ShortcutSetting;
 
 #[cfg(windows)]
-mod windows;
+mod win;
+
+const MAX_BYTES: usize = 75 * 1024 * 1024;
+const DEFAULT_DELAY_SECONDS: u64 = 3;
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+static APP: OnceLock<AppHandle> = OnceLock::new();
+static DELAY_SECONDS: AtomicU64 = AtomicU64::new(DEFAULT_DELAY_SECONDS);
 
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -34,7 +36,8 @@ extern "C" {
     fn dl_free_text(text: *mut c_char);
     fn dl_copy_image(bytes: *const u8, length: usize) -> bool;
     fn dl_copy_text(bytes: *const u8, length: usize) -> bool;
-    fn dl_register_capture_hotkey(callback: extern "C" fn()) -> bool;
+    fn dl_set_capture_hotkey(keycode: u32, modifiers: u32, callback: extern "C" fn()) -> bool;
+    fn dl_clear_capture_hotkey();
     fn dl_capture_screen_size(width: *mut u32, height: *mut u32);
     fn dl_prepare_capture_overlay(window: *mut c_void);
     fn dl_write_display_png(path: *const c_char) -> bool;
@@ -42,7 +45,6 @@ extern "C" {
 
 type ImageResult = Result<Vec<u8>, String>;
 
-#[derive(Default)]
 pub struct CaptureState {
     busy: AtomicBool,
     shortcut: AtomicBool,
@@ -53,6 +55,30 @@ pub struct CaptureState {
     scroll_seed: Mutex<Option<Region>>,
     pins: Mutex<HashMap<String, Vec<u8>>>,
     next_pin: AtomicU64,
+}
+
+impl Default for CaptureState {
+    fn default() -> Self {
+        Self {
+            busy: AtomicBool::new(false),
+            shortcut: AtomicBool::new(false),
+            inbox: Mutex::new(None),
+            overlay: Mutex::new(None),
+            restore_editor: AtomicBool::new(false),
+            overlay_region: Mutex::new(None),
+            scroll_seed: Mutex::new(None),
+            pins: Mutex::new(HashMap::new()),
+            next_pin: AtomicU64::new(0),
+        }
+    }
+}
+
+pub fn set_delay(seconds: u64) {
+    DELAY_SECONDS.store(seconds.clamp(1, 10), Ordering::Relaxed);
+}
+
+fn delay_seconds() -> u64 {
+    DELAY_SECONDS.load(Ordering::Relaxed).clamp(1, 10)
 }
 
 struct CaptureGuard<'a>(&'a AtomicBool);
@@ -116,25 +142,28 @@ pub struct Region {
 
 #[tauri::command]
 pub fn capture_display_size() -> Region {
-    #[cfg(windows)]
-    return windows::display_size();
+    let mut region = Region {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    };
     #[cfg(target_os = "macos")]
-    {
-        let mut region = Region {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-        };
-        unsafe {
-            dl_capture_screen_size(&mut region.width, &mut region.height);
-        }
-        region
+    unsafe {
+        dl_capture_screen_size(&mut region.width, &mut region.height);
     }
+    // Windows 统一按物理像素工作，与 GDI 位图、Tauri 显示器尺寸保持一致。
+    #[cfg(windows)]
+    {
+        let (width, height) = win::display_size();
+        region.width = width;
+        region.height = height;
+    }
+    region
 }
 
 #[cfg(target_os = "macos")]
-fn read_screen(mode: &str, delayed: bool, region: Option<Region>) -> ImageResult {
+fn read_screen(mode: &str, delayed: bool, seconds: u64, region: Option<Region>) -> ImageResult {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let path = directory.path().join("capture.png");
     let mut process = Command::new("/usr/sbin/screencapture");
@@ -167,7 +196,7 @@ fn read_screen(mode: &str, delayed: bool, region: Option<Region>) -> ImageResult
         _ => return Err("不支持的截图方式".into()),
     }
     std::thread::sleep(if delayed {
-        Duration::from_secs(3)
+        Duration::from_secs(seconds)
     } else {
         Duration::from_millis(250)
     });
@@ -188,8 +217,27 @@ fn read_screen(mode: &str, delayed: bool, region: Option<Region>) -> ImageResult
 }
 
 #[cfg(windows)]
-fn read_screen(mode: &str, delayed: bool, region: Option<Region>) -> ImageResult {
-    windows::read_screen(mode, delayed, region)
+fn read_screen(mode: &str, delayed: bool, seconds: u64, region: Option<Region>) -> ImageResult {
+    if !matches!(mode, "display" | "fixed") {
+        return Err("Windows 版暂不支持这种截图方式".into());
+    }
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join("capture.png");
+    if delayed {
+        std::thread::sleep(Duration::from_secs(seconds));
+    } else {
+        // 给隐藏窗口后的合成器留出刷新时间。
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    let fixed = if mode == "fixed" {
+        let region = region.ok_or("请先设置固定截图范围")?;
+        Some((region.x, region.y, region.width, region.height))
+    } else {
+        None
+    };
+    let screen = win::grab(fixed)?;
+    win::write_png(&path, screen.width, screen.height, &screen.rgba)?;
+    read_capture_png(&path)
 }
 
 fn read_capture_png(path: &std::path::Path) -> ImageResult {
@@ -218,26 +266,34 @@ impl OverlayCapture {
     }
 }
 
-fn snapshot_overlay(mode: OverlayCapture) -> ImageResult {
+fn snapshot_overlay(mode: OverlayCapture, seconds: u64) -> ImageResult {
     let pause = match mode {
         OverlayCapture::HideEditor => Duration::from_millis(250),
-        OverlayCapture::PreserveScreen { delayed: true } => Duration::from_secs(3),
+        OverlayCapture::PreserveScreen { delayed: true } => Duration::from_secs(seconds),
         OverlayCapture::PreserveScreen { delayed: false } => Duration::ZERO,
     };
     if !pause.is_zero() {
         std::thread::sleep(pause);
     }
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join("display.png");
     #[cfg(target_os = "macos")]
     {
-        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let path = directory.path().join("display.png");
         let native_path =
             CString::new(path.as_os_str().as_bytes()).map_err(|error| error.to_string())?;
         if unsafe { dl_write_display_png(native_path.as_ptr()) } {
             return read_capture_png(&path);
         }
+        // Let the system screenshot service present its normal permission handling.
+        return read_screen("display", false, seconds, None);
     }
-    read_screen("display", false, None)
+    #[cfg(windows)]
+    {
+        std::thread::sleep(Duration::from_millis(120));
+        let screen = win::grab(None)?;
+        win::write_png(&path, screen.width, screen.height, &screen.rgba)?;
+        read_capture_png(&path)
+    }
 }
 
 async fn run_capture(
@@ -254,11 +310,13 @@ async fn run_capture(
     let _guard = CaptureGuard(&state.busy);
     let window = editor(app)?;
     let was_visible = window.is_visible().unwrap_or(false);
+    let seconds = delay_seconds();
     window.hide().map_err(|error| error.to_string())?;
-    let result = tauri::async_runtime::spawn_blocking(move || read_screen(&mode, delayed, region))
-        .await
-        .map_err(|error| error.to_string())
-        .and_then(|result| result);
+    let result =
+        tauri::async_runtime::spawn_blocking(move || read_screen(&mode, delayed, seconds, region))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
     if from_editor || was_visible {
         let _ = open_capture(app.clone());
     }
@@ -342,7 +400,8 @@ async fn select_on_screen(app: AppHandle, mode: OverlayCapture) -> Result<(), St
     if hide_first {
         hide_editor()?;
     }
-    let result = tauri::async_runtime::spawn_blocking(move || snapshot_overlay(mode))
+    let seconds = delay_seconds();
+    let result = tauri::async_runtime::spawn_blocking(move || snapshot_overlay(mode, seconds))
         .await
         .map_err(|error| error.to_string())
         .and_then(|result| result);
@@ -358,36 +417,24 @@ async fn select_on_screen(app: AppHandle, mode: OverlayCapture) -> Result<(), St
             .map_err(|error| error.to_string())?;
         *state.overlay.lock().map_err(|error| error.to_string())? = Some(bytes);
         state.restore_editor.store(restore, Ordering::Relaxed);
-        #[cfg(target_os = "macos")]
-        {
-            let (send, receive) = tauri::async_runtime::channel(1);
-            let app_window = window.clone();
-            window
-                .run_on_main_thread(move || {
-                    let result = (|| {
-                        unsafe {
-                            dl_prepare_capture_overlay(app_window.ns_window()?);
-                        }
-                        app_window.show()?;
-                        app_window.set_focus()?;
-                        app_window.eval("window.dispatchEvent(new Event('disklens-overlay-ready'))")
-                    })();
-                    let _ = send.try_send(result);
-                })
-                .map_err(|error| error.to_string())?;
-            Ok(receive)
-        }
-        #[cfg(windows)]
-        {
-            window.show().map_err(|error| error.to_string())?;
-            window.set_focus().map_err(|error| error.to_string())?;
-            window
-                .eval("window.dispatchEvent(new Event('disklens-overlay-ready'))")
-                .map_err(|error| error.to_string())?;
-            Ok(())
-        }
+        let (send, receive) = tauri::async_runtime::channel(1);
+        let app_window = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let result = (|| {
+                    #[cfg(target_os = "macos")]
+                    unsafe {
+                        dl_prepare_capture_overlay(app_window.ns_window()?);
+                    }
+                    app_window.show()?;
+                    app_window.set_focus()?;
+                    app_window.eval("window.dispatchEvent(new Event('disklens-overlay-ready'))")
+                })();
+                let _ = send.try_send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(receive)
     });
-    #[cfg(target_os = "macos")]
     let result = match shown {
         Ok(mut receive) => receive
             .recv()
@@ -396,8 +443,6 @@ async fn select_on_screen(app: AppHandle, mode: OverlayCapture) -> Result<(), St
             .and_then(|result| result.map_err(|error| error.to_string())),
         Err(error) => Err(error),
     };
-    #[cfg(windows)]
-    let result = shown;
     if result.is_err() {
         let _ = window.hide();
         if let Ok(mut pending) = state.overlay.lock() {
@@ -523,25 +568,166 @@ pub fn quick_capture(app: AppHandle, delayed: bool) {
     });
 }
 
+// macOS 虚拟键码，覆盖字母、数字、功能键、方向键与常用符号。
 #[cfg(target_os = "macos")]
-extern "C" fn shortcut_capture() {
+fn keycode(code: &str) -> Option<u32> {
+    Some(match code {
+        "KeyA" => 0,
+        "KeyS" => 1,
+        "KeyD" => 2,
+        "KeyF" => 3,
+        "KeyH" => 4,
+        "KeyG" => 5,
+        "KeyZ" => 6,
+        "KeyX" => 7,
+        "KeyC" => 8,
+        "KeyV" => 9,
+        "KeyB" => 11,
+        "KeyQ" => 12,
+        "KeyW" => 13,
+        "KeyE" => 14,
+        "KeyR" => 15,
+        "KeyY" => 16,
+        "KeyT" => 17,
+        "Digit1" => 18,
+        "Digit2" => 19,
+        "Digit3" => 20,
+        "Digit4" => 21,
+        "Digit6" => 22,
+        "Digit5" => 23,
+        "Digit9" => 25,
+        "Digit7" => 26,
+        "Digit8" => 28,
+        "Digit0" => 29,
+        "Equal" => 24,
+        "Minus" => 27,
+        "BracketRight" => 30,
+        "BracketLeft" => 33,
+        "KeyO" => 31,
+        "KeyU" => 32,
+        "KeyI" => 34,
+        "KeyP" => 35,
+        "Enter" => 36,
+        "KeyL" => 37,
+        "KeyJ" => 38,
+        "Quote" => 39,
+        "KeyK" => 40,
+        "Semicolon" => 41,
+        "Backslash" => 42,
+        "Comma" => 43,
+        "Slash" => 44,
+        "KeyN" => 45,
+        "KeyM" => 46,
+        "Period" => 47,
+        "Tab" => 48,
+        "Space" => 49,
+        "Backquote" => 50,
+        "Escape" => 53,
+        "F1" => 122,
+        "F2" => 120,
+        "F3" => 99,
+        "F4" => 118,
+        "F5" => 96,
+        "F6" => 97,
+        "F7" => 98,
+        "F8" => 100,
+        "F9" => 101,
+        "F10" => 109,
+        "F11" => 103,
+        "F12" => 111,
+        "ArrowLeft" => 123,
+        "ArrowRight" => 124,
+        "ArrowDown" => 125,
+        "ArrowUp" => 126,
+        _ => return None,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn modifiers(shortcut: &ShortcutSetting) -> u32 {
+    let mut mask = 0;
+    if shortcut.meta {
+        mask |= 0x0100; // cmdKey
+    }
+    if shortcut.shift {
+        mask |= 0x0200; // shiftKey
+    }
+    if shortcut.alt {
+        mask |= 0x0800; // optionKey
+    }
+    if shortcut.ctrl {
+        mask |= 0x1000; // controlKey
+    }
+    mask
+}
+
+fn capture_hotkey_pressed() {
     if let Some(app) = APP.get() {
         quick_capture(app.clone(), false);
     }
 }
 
-pub fn setup(app: &AppHandle) {
-    #[cfg(windows)]
-    {
-        let _ = app;
+#[cfg(target_os = "macos")]
+extern "C" fn shortcut_capture() {
+    capture_hotkey_pressed();
+}
+
+#[cfg(target_os = "macos")]
+fn register_hotkey(code: u32, mask: u32) -> bool {
+    unsafe { dl_set_capture_hotkey(code, mask, shortcut_capture) }
+}
+
+#[cfg(target_os = "macos")]
+fn unregister_hotkey() {
+    unsafe { dl_clear_capture_hotkey() };
+}
+
+#[cfg(windows)]
+fn register_hotkey(code: u32, mask: u32) -> bool {
+    win::set_hotkey(code, mask, capture_hotkey_pressed)
+}
+
+#[cfg(windows)]
+fn unregister_hotkey() {
+    let _ = win::clear_hotkey();
+}
+
+pub fn apply_shortcut(shortcut: &ShortcutSetting) -> Result<(), String> {
+    let Some(app) = APP.get() else {
+        return Err("截图快捷键尚未初始化".into());
+    };
+    let state = app.state::<CaptureState>();
+    if !shortcut.enabled {
+        unregister_hotkey();
+        state.shortcut.store(false, Ordering::Relaxed);
+        return Ok(());
     }
     #[cfg(target_os = "macos")]
-    {
-        let _ = APP.set(app.clone());
-        let registered = unsafe { dl_register_capture_hotkey(shortcut_capture) };
-        app.state::<CaptureState>()
-            .shortcut
-            .store(registered, Ordering::Relaxed);
+    let (code, mask) = {
+        let code = keycode(&shortcut.code).ok_or("请再按一个字母、数字或功能键")?;
+        (code, modifiers(shortcut))
+    };
+    #[cfg(windows)]
+    let (code, mask) = {
+        let code = win::vkcode(&shortcut.code).ok_or("请再按一个字母、数字或功能键")?;
+        (code, win::hotkey_modifiers(shortcut))
+    };
+    if mask == 0 {
+        return Err("快捷键至少需要搭配一个修饰键".into());
+    }
+    let registered = register_hotkey(code, mask);
+    state.shortcut.store(registered, Ordering::Relaxed);
+    if !registered {
+        return Err("这个组合已被其他应用占用，请换一个".into());
+    }
+    Ok(())
+}
+
+pub fn setup(app: &AppHandle, settings: &crate::settings::CaptureSettings) {
+    let _ = APP.set(app.clone());
+    set_delay(settings.delay.seconds);
+    if let Err(error) = apply_shortcut(&settings.shortcut) {
+        eprintln!("deskpulse: 截图快捷键注册失败：{error}");
     }
 }
 
@@ -567,7 +753,7 @@ pub async fn recognize_capture(request: Request<'_>) -> Result<String, String> {
     #[cfg(windows)]
     {
         let _ = bytes;
-        return Err("Windows 文字识别暂不可用".into());
+        return Err("Windows 版暂不支持文字识别".into());
     }
     #[cfg(target_os = "macos")]
     {
@@ -590,19 +776,19 @@ pub async fn recognize_capture(request: Request<'_>) -> Result<String, String> {
 #[tauri::command]
 pub async fn copy_capture(app: AppHandle, request: Request<'_>) -> Result<(), String> {
     let bytes = image_from_request(&request)?;
+    #[cfg(target_os = "macos")]
+    {
+        return copy_on_main(app, move || unsafe {
+            dl_copy_image(bytes.as_ptr(), bytes.len())
+        })
+        .await;
+    }
     #[cfg(windows)]
     {
         let _ = app;
-        return tauri::async_runtime::spawn_blocking(move || windows::copy_image(&bytes))
+        return tauri::async_runtime::spawn_blocking(move || win::copy_image(&bytes))
             .await
             .map_err(|error| error.to_string())?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        copy_on_main(app, move || unsafe {
-            dl_copy_image(bytes.as_ptr(), bytes.len())
-        })
-        .await
     }
 }
 
@@ -611,19 +797,19 @@ pub async fn copy_recognized_text(app: AppHandle, text: String) -> Result<(), St
     if text.len() > 512 * 1024 {
         return Err("文字内容过长".into());
     }
+    #[cfg(target_os = "macos")]
+    {
+        return copy_on_main(app, move || unsafe {
+            dl_copy_text(text.as_ptr(), text.len())
+        })
+        .await;
+    }
     #[cfg(windows)]
     {
         let _ = app;
-        return tauri::async_runtime::spawn_blocking(move || windows::copy_text(&text))
+        return tauri::async_runtime::spawn_blocking(move || win::copy_text(&text))
             .await
             .map_err(|error| error.to_string())?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        copy_on_main(app, move || unsafe {
-            dl_copy_text(text.as_ptr(), text.len())
-        })
-        .await
     }
 }
 
@@ -733,7 +919,89 @@ pub fn drop_pin(window: &tauri::Window, event: &WindowEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::OverlayCapture;
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_capture_matches_display_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("capture.png");
+        let screen = win::grab(None).expect("截屏失败");
+        assert_eq!((screen.width, screen.height), win::display_size());
+        win::write_png(&path, screen.width, screen.height, &screen.rgba).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            validate_image(&bytes).unwrap(),
+            (screen.width, screen.height)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cropped_capture_uses_physical_region() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("crop.png");
+        let screen = win::grab(Some((0, 0, 120, 80))).expect("截屏失败");
+        assert_eq!((screen.width, screen.height), (120, 80));
+        win::write_png(&path, screen.width, screen.height, &screen.rgba).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(validate_image(&bytes).unwrap(), (120, 80));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_png_roundtrips_to_clipboard_pixels() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("roundtrip.png");
+        let screen = win::grab(Some((0, 0, 32, 24))).expect("截屏失败");
+        win::write_png(&path, screen.width, screen.height, &screen.rgba).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let (width, height, rgba) = win::decode_rgba(&bytes).unwrap();
+        assert_eq!((width, height), (32, 24));
+        assert_eq!(rgba.len(), 32 * 24 * 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_hotkey_registers_and_clears() {
+        let key = win::vkcode("F12").unwrap();
+        let modifiers = win::hotkey_modifiers(&ShortcutSetting {
+            enabled: true,
+            code: "F12".into(),
+            meta: false,
+            shift: true,
+            alt: true,
+            ctrl: true,
+        });
+        assert!(win::set_hotkey(key, modifiers, || {}), "注册全局热键失败");
+        assert!(win::clear_hotkey(), "注销全局热键失败");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_default_shortcut_maps_to_control_shift_x() {
+        let shortcut = ShortcutSetting::default();
+        assert_eq!(win::vkcode(&shortcut.code), Some(0x58));
+        assert_eq!(win::hotkey_modifiers(&shortcut), 2 | 4);
+        assert_eq!(win::vkcode("F13"), None);
+        assert_eq!(win::vkcode("ShiftLeft"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn default_shortcut_maps_to_command_shift_x() {
+        let shortcut = ShortcutSetting::default();
+        assert_eq!(keycode(&shortcut.code), Some(7));
+        assert_eq!(modifiers(&shortcut), 0x0100 | 0x0200);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unsupported_keys_are_rejected() {
+        assert_eq!(keycode("F13"), None);
+        assert_eq!(keycode("ShiftLeft"), None);
+        assert_eq!(keycode("MediaPlayPause"), None);
+    }
 
     #[test]
     fn screenshot_buttons_preserve_current_screen_except_in_the_editor() {

@@ -16,4 +16,9 @@
 !/docs/_layouts/
 !/docs/_includes/
 !/docs/assets/
+!/docs/CAPTURE-SETTINGS.md
+!/docs/WINDOWS-PARITY.md
+!/docs/TRAY-MENU.md
+!/docs/UPDATE-BADGE.md
+!/docs/WINDOW-CHROME.md
 /src-tauri/binaries/

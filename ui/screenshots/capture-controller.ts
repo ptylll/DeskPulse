@@ -1,4 +1,7 @@
 import { invoke as call, type Region } from '../shared/tauri';
+import {
+  onCaptureSettingsChange, readCaptureSettings, shortcutLabel, type CaptureSettings,
+} from '../shared/capture-settings';
 import { box, dim, paint, type Mark } from './annotation';
 import { findOverlapRows } from './stitch';
 
@@ -39,6 +42,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
   let base: HTMLCanvasElement, preview: Mark, tool = 'rect';
   let actions: Mark[] = [], undone: Mark[] = [];
   let busy = false, queued = false, pendingExternal = false;
+  let delaySeconds = 3;
   let region: Region;
   let pendingScrollFrame: HTMLImageElement | HTMLCanvasElement | undefined;
   let regionReference: { screen: Region; image: HTMLImageElement; previous: {
@@ -52,7 +56,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
     node('empty-capture').hidden = !!base;
     node('undo').disabled = busy || !actions.length;
     node('redo').disabled = busy || !undone.length;
-    for (const id of ['ocr', 'pin', 'copy', 'save'] as const) node(id).disabled = busy || !base || (id === 'ocr' && navigator.userAgent.includes('Windows'));
+    for (const id of ['ocr', 'pin', 'copy', 'save'] as const) node(id).disabled = busy || !base;
     const scroll = node('combine').value === 'scroll';
     node('set-region').hidden = !scroll || !!regionReference;
     node('next-frame').hidden = !scroll || !region || !!regionReference;
@@ -61,8 +65,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
     node('apply-overlap').disabled = busy || !node('overlap').value || !node('overlap').checkValidity();
     for (const id of ['set-region', 'next-frame', 'cancel-region'] as const) node(id).disabled = busy;
     node('combine').disabled = busy || !!regionReference;
-    for (const button of root.querySelectorAll<HTMLButtonElement>('[data-capture], #import'))
-      button.disabled = busy || !!regionReference || (navigator.userAgent.includes('Windows') && button.dataset.capture === 'area' && node('combine').value !== 'replace');
+    for (const button of root.querySelectorAll<HTMLButtonElement>('[data-capture], #import')) button.disabled = busy || !!regionReference;
     if (regionReference) {
       for (const id of ['ocr', 'pin', 'copy', 'save', 'undo', 'redo'] as const) node(id).disabled = true;
     }
@@ -186,7 +189,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
   };
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && regionReference) { restoreBeforeRegion(); return; }
-    if (!(event.metaKey || event.ctrlKey) || root.querySelector('dialog[open]') || event.target instanceof HTMLInputElement) return;
+    if (!event.metaKey || root.querySelector('dialog[open]') || event.target instanceof HTMLInputElement) return;
     const key = event.key.toLowerCase();
     if (key === 'z') {
       event.preventDefault();
@@ -291,7 +294,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
     assemble(selected, 'replace');
     region = { x, y, width, height };
     controls();
-    status('固定范围已选中。截取下一段后，三秒内滚动一点并停下');
+    status('固定范围已选中。截取下一段后，' + delaySeconds + ' 秒内滚动一点并停下');
     if (pendingExternal) takePending();
   }
 
@@ -367,12 +370,12 @@ export function mountWorkbench(root: HTMLElement): () => void {
       const mode = button.dataset.capture;
       const delayed = node('delay').checked;
       if (mode === 'area' && node('combine').value === 'replace') {
-        status(delayed ? '三秒后抓屏，请现在展开要截取的菜单' : '正在打开屏幕选区…');
+        status(delayed ? delaySeconds + ' 秒后抓屏，请现在展开要截取的菜单' : '正在打开屏幕选区…');
         await call('start_capture_overlay', { delayed });
         status('可继续编辑或开始新截图');
         return;
       }
-      status(navigator.userAgent.includes('Windows') && mode === 'window' ? '三秒内切换到目标窗口…' : '正在截图…');
+      status('正在截图…');
       const bytes = await call<ArrayBuffer>('capture_screen', { mode: mode === 'system-area' ? 'area' : mode, delayed });
       await acceptBytes(bytes, node('combine').value);
     });
@@ -406,7 +409,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
   });
   node('cancel-region').onclick = restoreBeforeRegion;
   node('next-frame').onclick = () => run(async () => {
-    status('三秒后抓取固定范围，请先滚动一点并停下');
+    status(delaySeconds + ' 秒后抓取固定范围，请先滚动一点并停下');
     const bytes = await call<ArrayBuffer>('capture_screen', { mode: 'fixed', delayed: true, region });
     await acceptBytes(bytes, 'scroll');
   });
@@ -484,12 +487,41 @@ export function mountWorkbench(root: HTMLElement): () => void {
       }
     });
   };
+  function applySettings(settings: CaptureSettings): void {
+    delaySeconds = settings.delay.seconds;
+    node('delay').checked = settings.delay.enabled;
+    node('delay-seconds').textContent = String(delaySeconds);
+    node('shortcut').textContent = settings.shortcut.enabled
+      ? shortcutLabel(settings.shortcut) + ' 快速区域截图'
+      : '全局快捷键已关闭，可从菜单栏或窗口按钮进入截图';
+  }
+
   window.addEventListener('disklens-capture-ready', takePending, { signal: listeners.signal });
   takePending();
-  call<boolean>('capture_shortcut').then(available => {
-    node('shortcut').textContent = available ? '⌘⇧X 快速区域截图' : navigator.userAgent.includes('Windows')
-      ? '可从主窗口或系统托盘开始截图' : '快捷键不可用，可从菜单栏进入截图';
+  const refreshSettings = () => {
+    void readCaptureSettings().then(applySettings).catch(error => status(String(error)));
+  };
+  const stopSettingsWatch = onCaptureSettingsChange(refreshSettings);
+  window.addEventListener('focus', refreshSettings);
+  void readCaptureSettings().then(async settings => {
+    applySettings(settings);
+    if (!settings.shortcut.enabled) return;
+    const available = await call<boolean>('capture_shortcut');
+    if (!available) node('shortcut').textContent = '快捷键被占用或不可用，可从菜单栏进入截图';
   }).catch(error => status(String(error)));
+  void call<{ ocr: boolean; window: boolean; system_area: boolean }>('capture_features').then(features => {
+    if (!features.ocr) node('ocr').hidden = true;
+    if (!features.window) {
+      for (const id of ['window', 'system-area'] as const) {
+        const button = root.querySelector<HTMLButtonElement>(`[data-capture="${id}"]`);
+        if (button) button.hidden = true;
+      }
+    }
+  }).catch(() => {});
   controls();
-  return () => listeners.abort();
+  return () => {
+    stopSettingsWatch();
+    window.removeEventListener('focus', refreshSettings);
+    listeners.abort();
+  };
 }

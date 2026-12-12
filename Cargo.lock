@@ -733,6 +733,7 @@ dependencies = [
  "device-hub-api",
  "device-hub-protocol",
  "if-addrs",
+ "png",
  "serde",
  "serde_json",
  "sysinfo",
@@ -744,6 +745,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "trash",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

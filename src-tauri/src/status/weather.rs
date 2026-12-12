@@ -1,6 +1,6 @@
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::process::Command;
+use std::{process::Command, time::Duration};
 
 const GEOCODING: &str = "https://geocoding-api.open-meteo.com/v1/search";
 const FORECAST: &str = "https://api.open-meteo.com/v1/forecast";
@@ -10,19 +10,43 @@ const HOURLY: &str =
     "temperature_2m,weather_code,is_day,precipitation_probability,dew_point_2m,uv_index,visibility";
 const DAILY: &str = "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max";
 
-fn fetch(endpoint: &str, params: &[(&str, &str)]) -> Result<Value, String> {
+fn curl_command() -> Command {
     #[cfg(target_os = "macos")]
-    let mut request = Command::new("/usr/bin/curl");
+    {
+        Command::new("/usr/bin/curl")
+    }
     #[cfg(windows)]
-    let mut request = {
+    {
         use std::os::windows::process::CommandExt;
 
-        let system_root = std::env::var_os("SystemRoot").ok_or("找不到 Windows 系统目录")?;
-        let mut command =
-            Command::new(std::path::PathBuf::from(system_root).join("System32/curl.exe"));
+        // Windows 10 1803+ 自带 curl.exe；找不到时回退到 PATH 中的 curl。
+        let mut command = std::env::var_os("SystemRoot")
+            .map(|root| std::path::PathBuf::from(root).join("System32/curl.exe"))
+            .filter(|path| path.is_file())
+            .map(Command::new)
+            .unwrap_or_else(|| Command::new("curl"));
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         command
-    };
+    }
+}
+
+fn fetch(endpoint: &str, params: &[(&str, &str)]) -> Result<Value, String> {
+    // 瞬时网络抖动（TLS 握手超时等）很常见，重试一次再报错。
+    let mut last = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        match try_fetch(endpoint, params) {
+            Ok(value) => return Ok(value),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+fn try_fetch(endpoint: &str, params: &[(&str, &str)]) -> Result<Value, String> {
+    let mut request = curl_command();
     request.args([
         "-q",
         "--silent",
@@ -32,9 +56,9 @@ fn fetch(endpoint: &str, params: &[(&str, &str)]) -> Result<Value, String> {
         "--proto",
         "=https",
         "--connect-timeout",
-        "4",
+        "6",
         "--max-time",
-        "8",
+        "12",
         "--max-filesize",
         "262144",
     ]);
@@ -47,9 +71,20 @@ fn fetch(endpoint: &str, params: &[(&str, &str)]) -> Result<Value, String> {
         .args(["--user-agent", "DeskPulse/0.3 (local.disklens.tauri)"])
         .arg(endpoint)
         .output()
-        .map_err(|_| "无法启动天气请求")?;
+        .map_err(|error| format!("无法启动天气请求：{error}"))?;
     if !response.status.success() {
-        return Err("天气服务暂不可用，请稍后重试".into());
+        let code = response
+            .status
+            .code()
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "未知".into());
+        let detail = String::from_utf8_lossy(&response.stderr);
+        let detail = detail.lines().next().unwrap_or("").trim();
+        return Err(if detail.is_empty() {
+            format!("天气服务暂不可用（curl {code}），请稍后重试")
+        } else {
+            format!("天气服务暂不可用（curl {code}）：{detail}")
+        });
     }
     serde_json::from_slice(&response.stdout).map_err(|_| "天气服务返回了无法读取的数据".into())
 }

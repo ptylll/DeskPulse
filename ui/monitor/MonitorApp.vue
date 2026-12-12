@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 import StatusCards from '../shared/StatusCards.vue';
 import BrandMark from '../shared/BrandMark.vue';
+import { onCaptureSettingsChange, readCaptureSettings, shortcutLabel } from '../shared/capture-settings';
 import { size, percent } from '../shared/format';
 import { errorText, invoke } from '../shared/tauri';
 import { useStatus } from '../shared/useStatus';
@@ -10,6 +11,25 @@ import WeatherPanel from './WeatherPanel.vue';
 const tab = ref<'system' | 'weather'>('system');
 const { sample, lastSample, error, refresh } = useStatus(() => tab.value === 'system');
 const actionError = ref('');
+const captureHint = ref('直接框选');
+
+async function loadCaptureHint(): Promise<void> {
+  const settings = await readCaptureSettings();
+  captureHint.value = settings.shortcut.enabled
+    ? '直接框选 · ' + shortcutLabel(settings.shortcut) : '直接框选 · 快捷键已关闭';
+}
+
+let stopSettingsWatch: () => void;
+onMounted(() => {
+  void loadCaptureHint();
+  stopSettingsWatch = onCaptureSettingsChange(() => void loadCaptureHint());
+  window.addEventListener('focus', loadCaptureHint);
+});
+onBeforeUnmount(() => {
+  stopSettingsWatch?.();
+  window.removeEventListener('focus', loadCaptureHint);
+});
+
 async function run(command: string, args?: Record<string, unknown>): Promise<void> {
   actionError.value = '';
   try { await invoke(command, args); }
@@ -26,7 +46,7 @@ async function run(command: string, args?: Record<string, unknown>): Promise<voi
     </div>
     <div class="monitor-actions">
       <button id="open" @click="run('open_dashboard')">详细状态</button>
-      <button id="open-capture" title="直接框选 · ⌘⇧X" @click="run('start_capture_overlay', { delayed: false })">截图</button>
+      <button id="open-capture" :title="captureHint" @click="run('start_capture_overlay', { delayed: false })">截图</button>
     </div>
   </header>
   <nav class="monitor-tabs" aria-label="菜单栏面板">
