@@ -208,28 +208,30 @@ watch(() => props.active, (active, _, onCleanup) => {
 .transfer-heading, .card-title, .transfer-actions, .pair-body { display: flex; align-items: center; gap: 8px; }
 .transfer-heading, .card-title { justify-content: space-between; }
 .transfer-heading { margin-bottom: 11px; }
-.transfer-heading h1 { margin: 0 0 4px; font-size: 23px; }
-.transfer-page p, .transfer-name small { margin: 0; color: var(--muted); font-size: 12px; }
+.transfer-heading h1 { margin: 0 0 4px; font-size: var(--text-title); }
+.transfer-page p, .transfer-name small { margin: 0; color: var(--muted); font-size: var(--text-sm); }
 .transfer-card { padding: 13px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); min-width: 0; }
-.transfer-card h2 { margin: 0 0 6px; font-size: 14px; }
+.transfer-card h2 { margin: 0 0 6px; font-size: var(--text-body); }
 .transfer-setup { display: grid; justify-items: start; gap: 9px; }
-.transfer-setup label { color: var(--heading); font-size: 12px; }
+.transfer-setup label { color: var(--heading); font-size: var(--text-sm); }
 .transfer-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.transfer-overview button, .jobs-card button { padding: 5px 8px; font-size: 11px; }
+.transfer-overview button, .jobs-card button { min-height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); font-size: var(--control-font-sm); }
 .pair-body { min-height: 124px; }
 .pair-body img { flex: none; border-radius: 6px; }
 .pair-body > div { min-width: 0; }
-.transfer-page input:not([type="checkbox"]), .transfer-page select { min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: 7px; color: inherit; background: var(--input); padding: 5px 8px; }
+.transfer-page input:not([type="checkbox"]), .transfer-page select { min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: var(--control-radius-sm); color: inherit; background-color: var(--input);
+  min-height: var(--control-h-sm); padding: 0 9px; font-size: var(--control-font-sm); }
+.transfer-page select { padding-right: 26px; }
 .pair-url { width: 100%; margin: 6px 0; }
 .directory, .transfer-name strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; display: block; }
 .devices-card ul, .jobs-card ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
 .devices-card ul { max-height: 126px; }
 .devices-card li, .jobs-card li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); min-width: 0; }
 .transfer-name { flex: 1; min-width: 0; }
-.transfer-name strong { font-size: 12px; }
+.transfer-name strong { font-size: var(--text-sm); }
 .jobs-card { margin-top: 10px; }
 .jobs-card ul { max-height: min(230px, 36vh); }
-.jobs-card li > span { font-size: 11px; color: var(--heading); white-space: nowrap; }
+.jobs-card li > span { font-size: var(--text-xs); color: var(--heading); white-space: nowrap; }
 .jobs-card progress { width: clamp(55px, 14vw, 150px); accent-color: var(--accent); }
 .transfer-page .transfer-error { color: var(--danger-text); margin-bottom: 7px; }
 </style>
