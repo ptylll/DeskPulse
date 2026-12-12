@@ -29,6 +29,9 @@ pub struct CleanupRecord {
     pub succeeded: usize,
     pub failed: usize,
     pub skipped: usize,
+    /// 成功移入废纸篓的条目逻辑大小之和，不是已经释放的磁盘空间：
+    /// 文件仍在废纸篓里占空间，清空废纸篓后才真正释放。
+    /// 字段名沿用历史文件的键，避免破坏已有记录。
     pub freed_bytes: u64,
 }
 

@@ -1,6 +1,6 @@
 # 截图快捷键与延时截图设置
 
-本文记录截图快捷键、延时截图现有实现，以及新增「设置」面板的方案。保存目录、文件名模板、开机自启、日志与诊断见 [运行时与输出偏好](APP-LIFECYCLE.md)。面板渲染在主窗口内，与主题面板共用同一套对话框样式，入口是托盘图标的右键菜单。
+本文记录截图快捷键、延时截图和设置面板的实现。保存目录、文件名模板、开机自启、日志与诊断见 [运行时与输出偏好](APP-LIFECYCLE.md)。macOS 可从主窗口右上角的「设置」进入，两端都可从托盘图标的右键菜单进入。
 
 ## 1. 现状调研
 
@@ -59,8 +59,8 @@
 
 在主窗口内新增 `ui/workspace/SettingsDialog.vue`，用原生 `<dialog>` 实现，和 `ThemeDialog.vue` 结构一致：
 
-- 入口只在托盘图标的右键菜单「截图设置…」（两端同名）。点击后拉起主窗口并派发 `disklens-open-settings` 事件，由 `WorkspaceApp.vue` 打开对话框；菜单结构见 [托盘菜单](TRAY-MENU.md)。
-- 主窗口标题栏不放任何设置类按钮（更新、主题、截图也一并收进托盘菜单）；面板仍渲染在主窗口内，不新增窗口入口，因此 `tauri.conf.json`、`vite.config.ts` 的入口列表都不需要改。
+- 两端托盘图标的右键菜单都提供「截图设置…」。点击后拉起主窗口并派发 `disklens-open-settings` 事件，由 `WorkspaceApp.vue` 打开对话框。macOS 主窗口也可用「设置 → 截图设置…」打开同一个对话框。菜单结构见 [托盘菜单与主窗口设置入口](TRAY-MENU.md)。
+- 面板渲染在主窗口内，使用 `tauri.conf.json` 和 `vite.config.ts` 中已有的主窗口入口。
 
 ### 3.2 数据模型
 
@@ -194,7 +194,7 @@ void dl_clear_capture_hotkey(void);
 - [x] `src-tauri/src/main.rs`：注册状态与命令、启动顺序（设置先于托盘菜单）
 - [x] `ui/shared/capture-settings.ts`、`ui/workspace/SettingsDialog.vue`
 - [x] 主窗口、菜单栏弹窗、截图工作台文案联动
-- [x] 入口收敛到托盘右键菜单，移除主窗口「设置」按钮
+- [x] 托盘右键菜单提供截图设置，macOS 主窗口的「设置」下拉也能打开同一面板
 - [x] AGENT.md 源码入口与验证章节补充
 - [ ] macOS 真机验证快捷键注册、延时等待与托盘菜单
 

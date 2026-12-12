@@ -119,6 +119,31 @@ fn image_from_request(request: &Request<'_>) -> Result<Vec<u8>, String> {
     }
 }
 
+/// 把窗口矩形裁到桌面范围内，返回物理像素坐标；与桌面没有交集时返回 None。
+/// Windows 抓取当前窗口时，最大化的窗口和副屏上的窗口都可能超出桌面范围。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn clip_to_desktop(
+    rect: (i32, i32, u32, u32),
+    desktop: (i32, i32, u32, u32),
+) -> Option<(i32, i32, u32, u32)> {
+    let (x, y, width, height) = rect;
+    let (left, top, desk_width, desk_height) = desktop;
+    let start_x = x.max(left);
+    let start_y = y.max(top);
+    let end_x = x.saturating_add(width as i32).min(left + desk_width as i32);
+    let end_y = y
+        .saturating_add(height as i32)
+        .min(top + desk_height as i32);
+    let clipped_width = end_x.checked_sub(start_x)?;
+    let clipped_height = end_y.checked_sub(start_y)?;
+    (clipped_width > 1 && clipped_height > 1).then_some((
+        start_x,
+        start_y,
+        clipped_width as u32,
+        clipped_height as u32,
+    ))
+}
+
 #[tauri::command]
 pub fn open_capture(app: AppHandle) -> Result<(), String> {
     if let Some(status) = app.get_webview_window("status") {
@@ -218,24 +243,29 @@ fn read_screen(mode: &str, delayed: bool, seconds: u64, region: Option<Region>) 
 
 #[cfg(windows)]
 fn read_screen(mode: &str, delayed: bool, seconds: u64, region: Option<Region>) -> ImageResult {
-    if !matches!(mode, "display" | "fixed") {
+    if !matches!(mode, "display" | "fixed" | "window") {
         return Err("Windows 版暂不支持这种截图方式".into());
     }
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let path = directory.path().join("capture.png");
     if delayed {
         std::thread::sleep(Duration::from_secs(seconds));
-    } else {
+    } else if mode != "window" {
         // 给隐藏窗口后的合成器留出刷新时间。
         std::thread::sleep(Duration::from_millis(120));
     }
-    let fixed = if mode == "fixed" {
-        let region = region.ok_or("请先设置固定截图范围")?;
-        Some((region.x, region.y, region.width, region.height))
+    let screen = if mode == "window" {
+        // 抓当前窗口前先等焦点离开工作台，避免把刚收起的 DeskPulse 当成目标。
+        win::grab_window()?
     } else {
-        None
+        let fixed = if mode == "fixed" {
+            let region = region.ok_or("请先设置固定截图范围")?;
+            Some((region.x, region.y, region.width, region.height))
+        } else {
+            None
+        };
+        win::grab(fixed)?
     };
-    let screen = win::grab(fixed)?;
     win::write_png(&path, screen.width, screen.height, &screen.rgba)?;
     read_capture_png(&path)
 }
@@ -1047,6 +1077,49 @@ mod tests {
         let (width, height, rgba) = win::decode_rgba(&bytes).unwrap();
         assert_eq!((width, height), (32, 24));
         assert_eq!(rgba.len(), 32 * 24 * 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_window_capture_matches_the_foreground_frame() {
+        let screen = win::grab_window().expect("抓取当前窗口失败");
+        assert!(screen.width > 1 && screen.height > 1);
+        assert_eq!(
+            screen.rgba.len(),
+            screen.width as usize * screen.height as usize * 4
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("window.png");
+        win::write_png(&path, screen.width, screen.height, &screen.rgba).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            validate_image(&bytes).unwrap(),
+            (screen.width, screen.height)
+        );
+    }
+
+    #[test]
+    fn window_frames_are_clipped_to_the_desktop() {
+        let desktop = (0, 0, 1920, 1080);
+        // 完整可见的窗口保持原样。
+        assert_eq!(
+            clip_to_desktop((100, 80, 800, 600), desktop),
+            Some((100, 80, 800, 600))
+        );
+        // 最大化的窗口边框在屏幕外，裁掉负偏移。
+        assert_eq!(
+            clip_to_desktop((-8, -8, 1936, 1096), desktop),
+            Some((0, 0, 1920, 1080))
+        );
+        // 位于主屏左侧的副屏坐标可以是负数。
+        assert_eq!(
+            clip_to_desktop((-1280, 0, 1280, 1024), (-1280, 0, 3200, 1080)),
+            Some((-1280, 0, 1280, 1024))
+        );
+        // 完全在桌面外或退化到 1 像素的窗口没有可截内容。
+        assert_eq!(clip_to_desktop((2200, 0, 400, 400), desktop), None);
+        assert_eq!(clip_to_desktop((-30, 100, 30, 400), desktop), None);
+        assert_eq!(clip_to_desktop((10, 10, 1, 400), desktop), None);
     }
 
     #[test]

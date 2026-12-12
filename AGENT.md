@@ -33,7 +33,7 @@
 
 先用 `rustup target add <目标>` 安装 Rust 目标，再运行 `npm run build -- --target <目标>`。macOS 双架构包需要同时安装两个 Darwin 目标，并使用支持 arm64 的 Xcode SDK。Windows 打包需要相应架构的 MSVC C++ 工具和 Windows SDK，运行需要 WebView2。Windows 构建覆盖使用 `src-tauri/tauri.windows.conf.json`。
 
-Windows 构建提供磁盘分析、系统状态、天气、互传和截图（全局快捷键、区域选区、主屏幕与固定区域、延时、贴图、复制与保存）。窗口截图、系统框选、OCR、应用缓存清理及 macOS 专用硬件指标仅在 macOS 提供。截图命令层跨平台共用，Windows 的抓屏、剪贴板与全局热键在 `src-tauri/src/capture/win.rs`，按目标平台隔离编译；新增原生依赖时同样按平台拆分。
+Windows 构建提供磁盘分析、系统状态、天气、互传和截图（全局快捷键、区域选区、当前窗口、主屏幕与固定区域、延时、贴图、复制与保存）。系统框选、OCR、应用缓存清理及 macOS 专用硬件指标仅在 macOS 提供。截图命令层跨平台共用，Windows 的抓屏、剪贴板与全局热键在 `src-tauri/src/capture/win.rs`，按目标平台隔离编译；新增原生依赖时同样按平台拆分。Windows 的「窗口」截图取前台窗口：收起工作台后轮询 `GetForegroundWindow`（最多 3 秒），前台仍属本进程时按 Z 序取第一个其它应用窗口，矩形优先用 `DWMWA_EXTENDED_FRAME_BOUNDS` 并裁到虚拟桌面。
 
 `.github/workflows/desktop-build.yml` 可手动运行，也可由 `v*` 标签触发。它使用现有 Tauri 构建入口和 sidecar 钩子生成 macOS 通用 DMG、Windows x64 与 ARM64 NSIS 安装程序，并验证主程序及 sidecar 的架构。工作流从 `src-tauri/target/<目标>/release/bundle/` 上传安装包到 Actions Artifacts。
 
@@ -46,6 +46,7 @@ Windows 构建提供磁盘分析、系统状态、天气、互传和截图（全
 | 应用图标、原生托盘和页面标识 | `src-tauri/icons/`、`ui/shared/brand.ts`、`ui/shared/assets/` |
 | 互传 Tab、版本化状态和后台进程 | `ui/workspace/transfer/`、`ui/shared/device-hub/`、`src-tauri/src/device_hub/`、`crates/device-hub-*/` |
 | 主题偏好和配色 | `ui/shared/theme.ts`、`ui/shared/style.css`、`ui/workspace/WorkspaceApp.vue`、`set_app_theme` |
+| 主窗口「设置」下拉 | `ui/workspace/SettingsMenu.vue`、`ui/workspace/WorkspaceApp.vue` |
 | 菜单栏弹窗和天气 | `ui/monitor/MonitorApp.vue`、`ui/monitor/WeatherPanel.vue`、`src-tauri/src/status/weather.rs` |
 | 截图工作台、选区覆盖层和贴图窗口 | `ui/screenshots/*App.vue`、`ui/screenshots/*-controller.ts`、`src-tauri/src/capture/mod.rs` |
 | 截图设置面板、快捷键与延时配置 | `ui/workspace/SettingsDialog.vue`、`ui/shared/capture-settings.ts`、`src-tauri/src/settings.rs` |
@@ -73,16 +74,16 @@ Tauri 开发与打包钩子通过 `scripts/prepare-device-hub.mjs` 自动准备�
 
 ## 主题
 
-主窗口右上角的主题面板独立设置配色与外观。配色有雾银紫、玄岩铜、靛夜蓝、深松绿，默认雾银紫，保存在 `disklens.palette`。外观可跟随系统或固定浅色、深色，沿用 `disklens.theme`。`ui/shared/theme.ts` 负责读取、应用和同步各窗口的设置，`set_app_theme` 负责原生窗口外观。浅色和深色各有 macOS 与 Windows 版标识，应用内双窗标识随配色与外观更新。macOS Dock 运行图标以及 Windows 窗口和托盘图标跟随浅色、深色外观，安装图标使用固定银紫色。配色与磁盘面积图的变量在 `ui/shared/palettes.css` 定义，共用界面变量在 `ui/shared/style.css` 定义。应用标识 `local.disklens.tauri` 继续用于现有设置。
+主窗口右上角的「设置 → 主题…」独立设置配色与外观。配色有雾银紫、玄岩铜、靛夜蓝、深松绿，默认雾银紫，保存在 `disklens.palette`。外观可跟随系统或固定浅色、深色，沿用 `disklens.theme`。`ui/shared/theme.ts` 负责读取、应用和同步各窗口的设置，`set_app_theme` 负责原生窗口外观。浅色和深色各有 macOS 与 Windows 版标识，应用内双窗标识随配色与外观更新。macOS Dock 运行图标以及 Windows 窗口和托盘图标跟随浅色、深色外观，安装图标使用固定银紫色。配色与磁盘面积图的变量在 `ui/shared/palettes.css` 定义，共用界面变量在 `ui/shared/style.css` 定义。应用标识 `local.disklens.tauri` 继续用于现有设置。
 
 网页与应用内双窗标识共用 `docs/_includes/deskpulse-mark.svg`。修改图形后，在安装 Pillow 并执行 `npm ci` 的环境中运行 `python3 scripts/generate-brand-icons.py` 更新系统与网站图标。
 
 ## 必须保留的行为
 
-- 磁盘分析只读。清理只预览允许列表内的缓存，执行前重新校验选中路径，通过校验后将其移入 macOS 废纸篓。含符号链接的路径和扫描不完整的缓存不可清理。批量清理在 `ui/workspace/CleanupDialog.vue` 预览和勾选，后端通过 `src-tauri/src/scan/cleanup.rs` 逐项处理，并在执行前重新读取运行中的应用。
+- 磁盘分析只读。清理只预览允许列表内的缓存，执行前重新校验选中路径，通过校验后将其移入 macOS 废纸篓。含符号链接的路径和扫描不完整的缓存不可清理。批量清理在 `ui/workspace/CleanupDialog.vue` 预览和勾选，后端通过 `src-tauri/src/scan/cleanup.rs` 逐项处理，并在执行前重新读取运行中的应用。容量口径统一写「已移入废纸篓的逻辑大小」，并说明文件仍占空间、可从废纸篓恢复；默认只勾选安全项，计划含高风险项时必须勾选确认才能执行。
 - 主窗口、菜单栏和全局快捷键截图先冻结屏幕画面，再切换焦点。工作台的即时区域截图先隐藏工作台，方便截取其他内容。图像命令传输二进制 PNG 数据，OCR 使用 macOS Vision。`ui/screenshots/selection.ts` 只保存上次成功输出的选区坐标与画面尺寸。滚动片段重叠无法确定时保留待拼接图像，由用户输入重叠像素重试。
 - 主窗口状态面板和菜单栏弹窗共用 Rust 采样器。传感器读数不可用时按缺失值处理。监控视图未激活时，前端停止后台轮询。
-- 更新、主题、截图工作台、区域截图、延时截图和截图设置都收在托盘图标的右键菜单里，点击对话框项会唤起主窗口并直接弹出对应面板；标题栏只保留「选择文件夹…」。有更新时品牌图标显示红点，点击图标直接开始下载安装，红点状态同时驱动托盘「更新 · 有新版本…」文案。
+- macOS 主窗口右上角的「设置」下拉包含更新、主题、截图和截图设置，并与「选择文件夹…」独立显示。区域截图在菜单收起并绘制后调用 `start_capture_overlay`。两端托盘右键菜单提供更新、主题、截图工作台、区域截图、延时截图和截图设置。更新状态同步到下拉菜单、品牌红点和托盘文案。下拉菜单的「更新…」先展示软件更新对话框，品牌红点仍调用一键更新。
 - 截图设置保存在 `app_config_dir()/capture-settings.json`，由 `src-tauri/src/settings.rs` 读写，前端只通过命令读写而不放 `localStorage`。文件含 `shortcut`、`delay`、`output` 三段；`output` 的目录为空时保存仍弹对话框，目录非空且开启自动保存时直接写入，文件名由模板按本地时间渲染，同名文件追加 `-2` 而不是覆盖。全局快捷键在启动时注册，修改后先注销旧组合再注册新组合，注册失败要回滚到上一次可用组合；延时秒数同时决定打开截图时的等待时长和托盘菜单「延时截图 · N 秒」的标题。关闭快捷键后，其余截图入口仍需可用。macOS 与 Windows 使用同一套调整逻辑，只是原生注册实现不同。
 - 单实例由 `tauri-plugin-single-instance` 保证，必须注册为第一个插件；重复启动只唤起主窗口后退出。开机自启走 `tauri-plugin-autostart`，状态以系统为准、不写进 JSON。日志用 `tauri-plugin-log` 写到 `app_log_dir()/DeskPulse.log`，保留 7 份；`src-tauri/src/lifecycle.rs` 提供自启、打开日志目录与诊断导出三个命令。
 - 界面尺寸与字号统一走 `ui/shared/style.css` 的 token：字号阶梯 `--text-xxs`…`--text-hero`，控件尺度 `--control-h` / `-sm` / `-xs` 与配套圆角、内边距、字号。按钮、下拉框、输入框共用同一套高度与圆角，下拉框箭头由背景渐变绘制（覆盖背景时要写 `background-color`，否则箭头会被简写重置）。新增控件一律引用 token，不再写死 px；细节见 [界面尺寸与字号](docs/UI-SYSTEM.md)。

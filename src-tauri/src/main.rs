@@ -137,6 +137,7 @@ struct CleanupOutcome {
     outcome: &'static str,
     moved: usize,
     failed: usize,
+    /// 成功移入废纸篓条目的逻辑大小之和；文件仍在废纸篓里占空间。
     freed_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
@@ -1207,12 +1208,12 @@ struct CaptureFeatures {
     system_area: bool,
 }
 
-/// 截图工作台按能力显示按钮：Windows 目前只有主屏幕与固定区域。
+/// 截图工作台按能力显示按钮：Windows 提供主屏幕、固定区域与当前窗口。
 #[tauri::command]
 fn capture_features() -> CaptureFeatures {
     CaptureFeatures {
         ocr: cfg!(target_os = "macos"),
-        window: cfg!(target_os = "macos"),
+        window: true,
         system_area: cfg!(target_os = "macos"),
     }
 }

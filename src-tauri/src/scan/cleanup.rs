@@ -217,7 +217,7 @@ pub fn plan_large_files(home: &Path, known: &[LargeFile], paths: &[String]) -> C
 }
 
 /// 逐项执行大文件删除。执行前重新校验守卫，任一项失败不影响其余项。
-/// 返回逐项结果与合计释放字节数。
+/// 返回逐项结果与成功移入废纸篓条目的逻辑大小之和（文件仍在废纸篓里占空间）。
 pub fn delete_large_files(
     home: &Path,
     known: &[LargeFile],
@@ -361,7 +361,7 @@ pub fn move_batch(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::scan::{caches, CleanupEligibility};
+    use crate::scan::{caches, CleanupEligibility, Completeness};
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::sync::atomic::AtomicBool;
@@ -469,6 +469,46 @@ mod tests {
         assert_eq!(executed.moved.len(), 1);
         assert_eq!(executed.skipped.len(), 1);
         assert!(fs::read(documents.join("fixture")).unwrap() == b"data");
+    }
+
+    #[test]
+    fn incomplete_scans_are_blocked_before_planning() {
+        let (_temp, home) = fixture();
+        let mut report = caches(&home, &AtomicBool::new(false), "");
+        let vs_code = home.join("Library/Application Support/Code/GPUCache");
+        let row = report
+            .rows
+            .iter_mut()
+            .find(|entry| Path::new(&entry.path) == vs_code)
+            .expect("缓存目录应在扫描结果里");
+        assert!(row
+            .cleanup
+            .as_ref()
+            .is_some_and(|item| item.blocked.is_none()));
+        row.completeness = Completeness::DepthTruncated;
+        row.skipped = 3;
+
+        let paths = [vs_code.to_str().unwrap().to_owned()];
+        let plan = plan(&home, &report.rows, &paths, "");
+        assert!(plan.items.is_empty(), "扫描不完整的缓存不能进入计划");
+        assert_eq!(plan.blocked.len(), 1);
+        assert_eq!(
+            plan.blocked[0].blocked.as_deref(),
+            Some("扫描不完整，请重新扫描")
+        );
+        assert_eq!(plan.total, 0);
+
+        let executed = execute(
+            &home,
+            &mut report.rows,
+            &paths,
+            "",
+            |_| panic!("扫描不完整的缓存不应被移动"),
+            |_, _, _| {},
+        );
+        assert!(executed.moved.is_empty());
+        assert_eq!(executed.skipped.len(), 1);
+        assert!(vs_code.is_dir(), "被阻止的缓存目录应保持原样");
     }
 
     #[test]
