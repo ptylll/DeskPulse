@@ -61,9 +61,9 @@ Windows 用 `CF_DIB`：把 RGBA 转成自下而上的 BGRX，`GlobalAlloc(GMEM_M
 
 ### 2.5 功能差异
 
-移植后两端一致的部分：全局快捷键、延时截图、区域选区、截图工作台（区域/主屏幕/导入/标注/拼接/复制/保存/贴图）、托盘截图入口。
+移植后两端一致的部分：全局快捷键、延时截图、区域选区、当前窗口、主屏幕、截图工作台（区域/主屏幕/窗口/导入/标注/拼接/复制/保存/贴图）、托盘截图入口。
 
-仍仅 macOS：窗口截图（`screencapture -iw`）、系统框选（`screencapture -is`）、OCR（macOS Vision）。Windows 上对应按钮通过能力标记隐藏，避免点了没反应。
+仍仅 macOS：系统框选（`screencapture -is`）、OCR（macOS Vision）、应用缓存清理。Windows 上对应按钮通过能力标记隐藏，避免点了没反应。
 
 ### 2.6 入口与能力标记
 
@@ -81,13 +81,25 @@ Windows 用 `CF_DIB`：把 RGBA 转成自下而上的 BGRX，`GlobalAlloc(GMEM_M
 - 错误信息带上退出码与 stderr 摘要，界面能看到具体原因；
 - 已有逻辑保留：主接口失败且允许回退时切到 MET Norway，前端继续显示上次预报。
 
+### 2.8 当前窗口截图
+
+`0.3.3` 恢复 Windows 的「窗口」按钮。`0.3.2` 走 PowerShell + `GetForegroundWindow`，`main` 上的 GDI 链路最初只做整屏与固定区域，这里补回窗口抓取，仍然只用现有原生抓屏：
+
+1. 收起截图工作台后先等焦点离开本进程：每 40 ms 轮询 `GetForegroundWindow`，最多 3 秒；前台连续 3 次仍属于本进程时不再等待，改为按 Z 序（`GetTopWindow` + `GW_HWNDNEXT`）找第一个其它应用的窗口。这样不会把刚收起的 DeskPulse 当成目标，也不需要固定等待 3 秒。
+2. 候选窗口要求：其它进程、`IsWindowVisible`、非 `IsIconic`、无 `WS_EX_TOOLWINDOW`、有标题、未被 DWM 隐藏（`DWMWA_CLOAKED`）；桌面、任务栏等外壳窗口类名（`Progman`、`WorkerW`、`Shell_TrayWnd`）排除。
+3. 窗口矩形优先取 `DWMWA_EXTENDED_FRAME_BOUNDS`，避开阴影；取不到时退回 `GetWindowRect`。矩形再裁到 `SM_XVIRTUALSCREEN` 等虚拟桌面范围，最大化的窗口和副屏上的窗口都不会带进屏幕外的黑边。
+4. 抓屏仍是 `GetDC(NULL)` + `BitBlt(SRCCOPY | CAPTUREBLT)`，只是源坐标改成窗口左上角，避免整屏抓取后再裁剪。
+
+延时截图与窗口截图可以叠加：勾选「延时 N 秒」后先等待 N 秒，用户切到目标窗口（或展开菜单）后再抓。窗口完全不在可见屏幕内、或找不到可截取的窗口时返回明确错误，由工作台的状态栏显示。
+
 ## 3. 验证
 
 1. `cargo check`、`cargo fmt --check`（Windows 本地）。
-2. 单元测试：GDI 抓屏输出 PNG 的尺寸等于 `capture_display_size`；虚拟键映射与默认组合；热键注册/注销返回成功（注册后立即注销）。
+2. 单元测试：GDI 抓屏输出 PNG 的尺寸等于 `capture_display_size`；窗口矩形裁剪到虚拟桌面的用例（含负坐标、最大化、完全在屏幕外）；虚拟键映射与默认组合；热键注册/注销返回成功（注册后立即注销）。
 3. `npm run typecheck`、`npm run ui:build`。
 4. Windows 实机：⌘ 换成 Ctrl/Win 组合的快捷键能拉起选区；选区输出比例正确（4K 200% 缩放下不模糊、不偏移）；复制到剪贴板可在画图/微信粘贴；延时秒数与托盘标题一致。
-5. 天气：断网/瞬时失败时界面给出具体错误并保留上次预报；恢复网络后点刷新可拉回数据。
+5. 窗口截图：普通窗口、最大化窗口、目标窗口在其他显示器、以及找不到窗口时的错误提示；确认结果里不含 DeskPulse 自己的工作台画面。
+6. 天气：断网/瞬时失败时界面给出具体错误并保留上次预报；恢复网络后点刷新可拉回数据。
 
 ## 4. 实施清单
 
@@ -99,6 +111,8 @@ Windows 用 `CF_DIB`：把 RGBA 转成自下而上的 BGRX，`GlobalAlloc(GMEM_M
 - [x] `ui/*`：截图入口与工作台按钮按能力显示；设置面板文案更新
 - [x] `src-tauri/src/status/weather.rs`：重试、路径回退、错误细节
 - [x] AGENT.md 平台说明更新
+- [x] `0.3.3`：`win.rs` 补 `grab_window`（前台窗口轮询、Z 序回退、DWM 边框、虚拟桌面裁剪），`mod.rs` 支持 `window` 模式，`capture_features` 在 Windows 返回 `window: true`
+- [ ] Windows 实机复测窗口截图（普通、最大化、副屏、无目标窗口）
 
 ## 5. 验证结果
 

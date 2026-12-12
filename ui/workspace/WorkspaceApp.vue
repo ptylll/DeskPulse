@@ -4,10 +4,12 @@ import DashboardPage from './DashboardPage.vue';
 import CleanupDialog from './CleanupDialog.vue';
 import ThemeDialog from './ThemeDialog.vue';
 import SettingsDialog from './SettingsDialog.vue';
+import SettingsMenu from './SettingsMenu.vue';
 import UpdateDialog from './UpdateDialog.vue';
 import TransferPage from './transfer/TransferPage.vue';
 import BrandMark from '../shared/BrandMark.vue';
 import { number, size } from '../shared/format';
+import { isMac } from '../shared/platform';
 import { readTheme, syncNativeTheme } from '../shared/theme';
 import { errorText, invoke, listen, type UnlistenFn } from '../shared/tauri';
 import { hasUpdate, startUpdateWatch, updateVersion } from '../shared/updates';
@@ -148,6 +150,12 @@ const rows = computed(() => {
 const filters = computed(() => [
   { name: '', candidates: scanWasCache.value ? allRows.value.length : 0 }, ...apps.value,
 ]);
+/** 只显示检测到缓存的条目；当前筛选始终保留，避免选中项被隐藏后无处取消。 */
+const visibleFilters = computed(() => filters.value.filter(app =>
+  !app.name || app.candidates > 0 || app.name === filter.value));
+/** 一个应用都没有检测到缓存时不显示筛选条。 */
+const filterVisible = computed(() => cached.value &&
+  (!!filter.value || apps.value.some(app => app.candidates > 0)));
 const total = computed(() => totalOf(rows.value));
 const active = computed(() => rows.value[selected.value]);
 const relatedDirectory = computed(() => page.value === 'disk' && !aggregateSelected.value && active.value?.directory
@@ -275,7 +283,7 @@ function applyCleanupFinished(payload: CleanupOutcome): void {
   const target = payload.kind === 'large' ? diskState.value : cachesState.value;
   target.status = payload.outcome === 'failed'
     ? (payload.message || '清理失败')
-    : '已清理 ' + payload.moved + ' 项 · ' + size(payload.freed_bytes, 2) +
+    : '已移入废纸篓 ' + payload.moved + ' 项 · 逻辑大小 ' + size(payload.freed_bytes, 2) +
       (payload.failed ? ' · 跳过 ' + payload.failed + ' 项' : '');
   // 清理会改变磁盘内容，磁盘页索引随之后端已标记失效；另一页的显示不受影响。
   diskState.value.indexStale = true;
@@ -462,7 +470,7 @@ async function confirmLargeDelete(): Promise<void> {
       : null;
     diskState.value.largeSelected = [];
     diskState.value.status = result.moved.length
-      ? '已移到废纸篓 ' + result.moved.length + ' 项 · 重新扫描可更新磁盘图'
+      ? '已移入废纸篓 ' + result.moved.length + ' 项 · 重新扫描可更新磁盘图'
       : '未删除任何文件';
     diskState.value.indexStale = true;
   } catch (reason) {
@@ -650,10 +658,10 @@ async function finishTrash(): Promise<void> {
   const row = confirmed.value;
   confirmed.value = undefined;
   if (confirmation.value?.returnValue !== 'trash' || !row || diskBusy.value) return;
-  status.value = '正在移到废纸篓…';
+  status.value = '正在移入废纸篓…';
   try {
     await invoke('trash_cache', { path: row.path });
-    await scan(null, true, row.title + ' 已移到废纸篓 · ');
+    await scan(null, true, row.title + ' 已移入废纸篓 · ');
   } catch (reason) {
     status.value = errorText(reason);
   }
@@ -671,7 +679,7 @@ async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
     if (related) {
       diskState.value.indexStale = true;
       target.status = result.moved.length
-        ? '已移到废纸篓 ' + result.moved.length + ' 项 · 重新扫描可更新磁盘图'
+        ? '已移入废纸篓 ' + result.moved.length + ' 项 · 重新扫描可更新磁盘图'
         : '未移动任何项目';
       return result;
     }
@@ -685,7 +693,7 @@ async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
     target.apps = target.apps.map(app => ({ ...app, candidates: app.candidates - (removedByApp.get(app.name) ?? 0) }));
     target.selected = -1;
     target.cachePage = 0;
-    cacheStatus('已移到废纸篓 ' + result.moved.length + ' 项 · ', target);
+    cacheStatus('已移入废纸篓 ' + result.moved.length + ' 项 · ', target);
     return result;
   } catch (reason) {
     target.status = errorText(reason);
@@ -699,11 +707,25 @@ const nativeTools = ref(false);
 const themeDialog = ref<InstanceType<typeof ThemeDialog>>();
 const settingsDialog = ref<InstanceType<typeof SettingsDialog>>();
 const updateDialog = ref<InstanceType<typeof UpdateDialog>>();
+const captureErrorDialog = ref<HTMLDialogElement>();
+const captureError = ref('');
 
 const openDashboard = () => switchPage('dashboard');
 const openSettings = () => void settingsDialog.value?.open();
 const openTheme = () => void themeDialog.value?.open();
 const openUpdate = () => void updateDialog.value?.open(true);
+
+async function captureFromSettings(): Promise<void> {
+  // 让 WebView 先绘制收起菜单后的画面，再请求原生截图。
+  await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  try {
+    await invoke('start_capture_overlay', { delayed: false });
+  } catch (reason) {
+    captureError.value = errorText(reason);
+    captureErrorDialog.value?.showModal();
+  }
+}
+
 let observer: ResizeObserver;
 let unmounted = false;
 const unlisteners: UnlistenFn[] = [];
@@ -774,14 +796,21 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
       <button id="transfer-tab" :aria-pressed="page === 'transfer'" @click="switchPage('transfer')">互传</button>
     </nav>
     <div class="main-header-actions">
+      <SettingsMenu v-if="isMac" :update-version="updateVersion" @update="updateDialog?.open()"
+        @theme="openTheme" @capture="captureFromSettings" @settings="openSettings" />
       <button v-show="diskVisible" id="choose" class="primary" :disabled="diskBusy" @click="choose">选择文件夹…</button>
     </div>
   </header>
   <UpdateDialog ref="updateDialog" />
   <ThemeDialog ref="themeDialog" />
   <SettingsDialog ref="settingsDialog" />
-  <div v-show="cached && apps.length" id="cache-app" class="cache-apps" role="group" aria-label="筛选应用">
-    <button v-for="app in filters" :key="app.name" type="button" :disabled="diskBusy" :data-app="app.name"
+  <dialog v-if="isMac" ref="captureErrorDialog" aria-labelledby="capture-error-title">
+    <h2 id="capture-error-title">无法开始截图</h2>
+    <p role="alert">{{ captureError }}</p>
+    <form method="dialog"><menu><button type="submit">关闭</button></menu></form>
+  </dialog>
+  <div v-show="filterVisible" id="cache-app" class="cache-apps" role="group" aria-label="筛选应用">
+    <button v-for="app in visibleFilters" :key="app.name" type="button" :disabled="diskBusy" :data-app="app.name"
       :data-empty="app.candidates === 0" :aria-pressed="app.name === filter"
       :aria-label="(app.name || '全部应用') + '，' + app.candidates + ' 个候选缓存'"
       :title="(app.name || '全部应用') + '，' + app.candidates + ' 个候选缓存'" @click="updateFilter(app.name)">
@@ -890,7 +919,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
           aria-haspopup="dialog" @click="previewRelated(relatedDirectory)">查看相关缓存</button>
         <button id="reveal" :disabled="diskBusy || !active" @click="command('reveal', { path: active.path })">在{{ nativeTools ? ' Finder ' : '文件资源管理器' }}中显示</button>
         <button v-show="cached" id="trash" class="danger" :title="activeCacheBlock || undefined"
-          :disabled="diskBusy || cleaning || !active || !!activeCacheBlock" @click="askTrash">移到废纸篓…</button>
+          :disabled="diskBusy || cleaning || !active || !!activeCacheBlock" @click="askTrash">移入废纸篓…</button>
       </footer>
     </section>
   </main>
@@ -899,9 +928,9 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
   <CleanupDialog ref="cleanupDialog" :apply="applyCleanup" @rescan="rescanCleanup" />
   <dialog id="confirmation" ref="confirmation" @close="finishTrash">
     <form method="dialog">
-      <h2>移到废纸篓？</h2>
+      <h2>移入废纸篓？</h2>
       <p v-if="confirmed" id="candidate">{{ confirmed.path }} · {{ size(confirmed.bytes, 2) }}。建议先退出 {{ confirmed.app || '相关应用' }}。</p>
-      <menu><button value="cancel" autofocus>取消</button><button value="trash" class="danger">移到废纸篓</button></menu>
+      <menu><button value="cancel" autofocus>取消</button><button value="trash" class="danger">移入废纸篓</button></menu>
     </form>
   </dialog>
   <dialog id="large-confirmation" ref="largeConfirm" @close="confirmLargeDelete">

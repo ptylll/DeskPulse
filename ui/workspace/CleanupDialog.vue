@@ -27,6 +27,8 @@ const history = ref<CleanupRecord[]>([]);
 const customDirs = ref<string[]>([]);
 const historyOpen = ref(-1);
 const adding = ref(false);
+/** 计划里含「需重登或重建」「可能丢失用户数据」的项时，必须勾选后才允许执行。 */
+const riskAccepted = ref(false);
 
 const blocked = computed(() => candidates.value.filter(row => cacheBlockReason(row)));
 const groups = computed(() => {
@@ -49,8 +51,14 @@ const movedRows = computed(() => {
   return candidates.value.filter(row => paths.has(row.path));
 });
 const planBytes = computed(() => plan.value?.total ?? 0);
+/** 计划中非「安全」等级的项：重登或重建、可能丢失用户数据。 */
+const riskyItems = computed(() => plan.value?.items.filter(item => item.risk !== 'safe') ?? []);
+/** 含高风险项时必须先勾选确认，否则不允许执行。 */
+const confirmed = computed(() => !riskyItems.value.length || riskAccepted.value);
 const lastCleanup = computed(() => history.value[0]);
 const riskLabel = (risk: string) => RISK_LABELS[risk as keyof typeof RISK_LABELS] ?? risk;
+const riskyLabels = computed(() =>
+  [...new Set(riskyItems.value.map(item => riskLabel(item.risk)))].join('、'));
 
 function entryName(row: Entry): string {
   return (row.app ? row.app + ' · ' : '') + row.title;
@@ -102,11 +110,11 @@ function open(rows: Entry[], label: string, directory = ''): void {
   void loadCustomDirs();
 }
 
-/** 按目标空间自动勾选：只挑安全项，按大小降序累加；不足时报差额。 */
+/** 按目标容量自动勾选：只挑安全项，按大小降序累加；不足时报差额。 */
 function autoPick(): void {
   const wanted = Number(target.value);
   if (!Number.isFinite(wanted) || wanted <= 0) {
-    error.value = '请输入目标释放空间（GB）';
+    error.value = '请输入目标容量（GB）';
     return;
   }
   const bytes = wanted * 1024 * 1024 * 1024;
@@ -121,6 +129,7 @@ async function previewPlan(): Promise<void> {
   if (submitting.value || !selectedRows.value.length) return;
   submitting.value = true;
   error.value = '';
+  riskAccepted.value = false;
   try {
     plan.value = await invoke<CleanupPlan>('plan_cleanup',
       { paths: selectedRows.value.map(row => row.path) });
@@ -133,7 +142,7 @@ async function previewPlan(): Promise<void> {
 }
 
 async function apply(): Promise<void> {
-  if (submitting.value || !plan.value) return;
+  if (submitting.value || !plan.value || !confirmed.value) return;
   submitting.value = true;
   error.value = '';
   try {
@@ -203,19 +212,19 @@ defineExpose({ open });
         <p class="cleanup-scope">范围 · {{ scope }}</p>
         <p v-if="scopePath" class="cleanup-scope scope-path" :title="scopePath">{{ scopePath }}</p>
         <p v-if="result" class="cleanup-summary" role="status">
-          已移到废纸篓 {{ result.moved.length }} 项<template v-if="result.moved.length"> · {{ size(totalOf(movedRows), 2) }} 逻辑大小</template><template v-if="result.skipped.length"> · 跳过 {{ result.skipped.length }} 项</template>
+          已移入废纸篓 {{ result.moved.length }} 项<template v-if="result.moved.length"> · 逻辑大小 {{ size(totalOf(movedRows), 2) }}</template><template v-if="result.skipped.length"> · 跳过 {{ result.skipped.length }} 项</template>
         </p>
         <p v-else-if="tab === 'plan' && plan" class="cleanup-summary" aria-live="polite">
-          计划清理 {{ plan.items.length }} 项 · {{ size(planBytes, 2) }}<template v-if="plan.blocked.length"> · 另有 {{ plan.blocked.length }} 项不可清理</template>
+          计划移入废纸篓 {{ plan.items.length }} 项 · 逻辑大小 {{ size(planBytes, 2) }}<template v-if="plan.blocked.length"> · 另有 {{ plan.blocked.length }} 项不可清理</template>
         </p>
         <p v-else-if="tab === 'history'" class="cleanup-summary">
-          <template v-if="lastCleanup">上次清理 {{ new Date(lastCleanup.finished_at).toLocaleString('zh-CN') }} · 释放 {{ size(lastCleanup.freed_bytes, 2) }}</template>
+          <template v-if="lastCleanup">上次清理 {{ new Date(lastCleanup.finished_at).toLocaleString('zh-CN') }} · 逻辑大小 {{ size(lastCleanup.freed_bytes, 2) }}</template>
           <template v-else>从未清理</template>
         </p>
         <p v-else-if="groups.length" class="cleanup-summary" aria-live="polite">
           已选 {{ selectedRows.length }} 项 · {{ size(selectedBytes, 2) }} 逻辑大小
         </p>
-        <p v-else-if="blocked.length">当前没有可以移到废纸篓的项目。</p>
+        <p v-else-if="blocked.length">当前没有可以移入废纸篓的项目。</p>
         <p v-else>{{ scopePath ? '该目录内没有找到匹配现有规则的缓存。' : '本次扫描没有发现可清理的缓存。' }}</p>
       </header>
 
@@ -236,8 +245,8 @@ defineExpose({ open });
             </li>
           </ul>
         </section>
-        <section v-if="movedRows.length" aria-label="已移到废纸篓">
-          <h3>已移到废纸篓 · {{ movedRows.length }} 项</h3>
+        <section v-if="movedRows.length" aria-label="已移入废纸篓">
+          <h3>已移入废纸篓 · {{ movedRows.length }} 项</h3>
           <ul>
             <li v-for="row in movedRows" :key="row.path" class="cleanup-row">
               <div class="cleanup-file"><strong>{{ entryName(row) }}</strong><small :title="row.path">{{ row.path }}</small></div>
@@ -251,12 +260,12 @@ defineExpose({ open });
         <p v-if="!history.length" class="cleanup-note">还没有清理记录。</p>
         <details v-for="(record, index) in history" :key="record.finished_at + '-' + index" :open="historyOpen === index">
           <summary @click.prevent="historyOpen = historyOpen === index ? -1 : index">
-            {{ new Date(record.finished_at).toLocaleString('zh-CN') }} · 成功 {{ record.succeeded }} · 失败 {{ record.failed }} · 释放 {{ size(record.freed_bytes, 2) }}
+            {{ new Date(record.finished_at).toLocaleString('zh-CN') }} · 成功 {{ record.succeeded }} · 失败 {{ record.failed }} · 逻辑大小 {{ size(record.freed_bytes, 2) }}
           </summary>
           <ul>
             <li v-for="item in record.items" :key="item.path" class="cleanup-row">
               <div class="cleanup-file">
-                <strong>{{ item.ok ? '已清理' : '未清理' }} · {{ riskLabel(item.risk) }}</strong>
+                <strong>{{ item.ok ? '已移入废纸篓' : '未移入废纸篓' }} · {{ riskLabel(item.risk) }}</strong>
                 <small :title="item.path">{{ item.path }}</small>
                 <small v-if="item.reason">{{ item.reason }}</small>
               </div>
@@ -268,7 +277,7 @@ defineExpose({ open });
 
       <div v-else-if="tab === 'plan' && plan" class="cleanup-list">
         <section aria-label="计划清理">
-          <h3>将清理 · {{ plan.items.length }} 项 · {{ size(planBytes, 2) }}</h3>
+          <h3>将移入废纸篓 · {{ plan.items.length }} 项 · 逻辑大小 {{ size(planBytes, 2) }}</h3>
           <ul>
             <li v-for="item in plan.items" :key="item.path" class="cleanup-row">
               <div class="cleanup-file">
@@ -280,6 +289,12 @@ defineExpose({ open });
             </li>
           </ul>
         </section>
+        <label v-if="riskyItems.length" class="risk-confirm">
+          <input v-model="riskAccepted" type="checkbox" :disabled="submitting">
+          <span>
+            计划含 {{ riskyItems.length }} 项高风险（{{ riskyLabels }}），可能要求重新登录或丢失用户数据。我已了解影响，确认继续。
+          </span>
+        </label>
         <details v-if="plan.blocked.length">
           <summary>不可清理 · {{ plan.blocked.length }} 项</summary>
           <ul>
@@ -293,7 +308,7 @@ defineExpose({ open });
 
       <template v-else-if="candidates.length">
         <div class="cleanup-options">
-          <label class="target">目标释放
+          <label class="target">目标容量
             <input v-model="target" type="number" min="0" step="1" inputmode="decimal" placeholder="GB" :disabled="submitting">
             GB
           </label>
@@ -302,7 +317,7 @@ defineExpose({ open });
           <button type="button" :disabled="submitting" @click="restoreDefaults">恢复默认</button>
         </div>
         <p v-if="gap > 0" class="cleanup-note" role="status">
-          安全项不足以达到目标，仍差 {{ size(gap, 2) }}；如需更多空间请手动勾选高风险项。
+          安全项不足以达到目标容量，仍差 {{ size(gap, 2) }}；如需更多请手动勾选高风险项，下一步会要求再次确认。
         </p>
         <div class="cleanup-list">
           <section v-for="group in groups" :key="group.key">
@@ -352,7 +367,10 @@ defineExpose({ open });
       </template>
 
       <p v-if="result?.moved.length" class="cleanup-note">
-        大小来自扫描时的统计。废纸篓中的项目仍占用空间，可在 Finder 中选择「放回原处」恢复。
+        以上是移入废纸篓的逻辑大小，按扫描时的统计。文件仍在废纸篓里占用磁盘空间，清空废纸篓后才真正释放；在 Finder 中右键可「放回原处」恢复。
+      </p>
+      <p v-else-if="tab === 'history' && history.length" class="cleanup-note">
+        历史里的逻辑大小是当次成功移入废纸篓的条目大小之和。清空废纸篓前，这些文件仍占用磁盘空间。
       </p>
       <p v-else-if="!result && blocked.length && !groups.length" class="cleanup-note">退出相关应用或处理扫描问题后，可以重新扫描。</p>
       <p v-if="error" class="cleanup-error" role="alert">{{ error }}</p>
@@ -366,8 +384,8 @@ defineExpose({ open });
           {{ submitting ? '正在生成计划…' : '预览清理计划' }}
         </button>
         <button v-if="!result && tab === 'plan' && plan" type="button" class="danger"
-          :disabled="submitting || !plan.items.length" @click="apply">
-          {{ submitting ? '正在清理…' : '确认清理 ' + plan.items.length + ' 项' }}
+          :disabled="submitting || !plan.items.length || !confirmed" @click="apply">
+          {{ submitting ? '正在清理…' : confirmed ? '确认移入废纸篓 ' + plan.items.length + ' 项' : '请先确认高风险项' }}
         </button>
       </menu>
     </div>
@@ -404,5 +422,12 @@ header h2 { margin-bottom: 4px; }
 .cleanup-size { font-size: var(--text-sm); white-space: nowrap; }
 .badge { margin-inline-start: 5px; padding: 1px 5px; border-radius: 999px; font-size: var(--text-xxs); font-style: normal; color: var(--accent); background: var(--selected); }
 .protected ul { margin: 0; padding: 8px 10px 8px 26px; font-size: var(--text-sm); color: var(--muted); }
+.risk-confirm {
+  display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px;
+  border: 1px solid var(--danger-line); border-radius: 8px;
+  background: var(--danger-bg); font-size: var(--text-sm);
+}
+.risk-confirm input { margin-top: 2px; accent-color: var(--danger-text); flex: none; }
+.risk-confirm span { color: var(--danger-text); }
 .cleanup-error { color: var(--danger-text); }
 </style>

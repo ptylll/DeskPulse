@@ -39,6 +39,8 @@ export function mountWorkbench(root: HTMLElement): () => void {
   const canvas = node('canvas');
   const ink = node('ink');
   const maxPixels = 40_000_000;
+  // Windows 的「窗口」直接抓当前窗口，和 macOS 的逐个点选窗口不是一回事。
+  const currentWindow = navigator.userAgent.includes('Windows');
   const drawing = canvas.getContext('2d');
   let base: HTMLCanvasElement, preview: Mark, tool = 'rect';
   let actions: Mark[] = [], undone: Mark[] = [];
@@ -389,7 +391,9 @@ export function mountWorkbench(root: HTMLElement): () => void {
     tip.hidden = mode === 'replace';
     tip.textContent = mode === 'scroll'
       ? '缓慢滚动并保留一段重复内容。重叠无法自动匹配时，可手动输入像素。'
-      : '选「窗口」逐个截图，按截取顺序纵向合成，保留各窗口阴影。';
+      : currentWindow
+        ? '选「窗口」会先收起工作台再抓当前窗口。要截别的窗口请先切过去，或勾选延时留出切换时间。'
+        : '选「窗口」逐个截图，按截取顺序纵向合成，保留各窗口阴影。';
     controls();
   };
 

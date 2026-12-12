@@ -7,20 +7,23 @@ use std::{
         atomic::{AtomicU32, Ordering},
         mpsc, Mutex, Once,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::GlobalFree,
-    Graphics::Gdi::{
-        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
-        HGDIOBJ, SRCCOPY,
+    Foundation::{GlobalFree, HWND, RECT},
+    Graphics::{
+        Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
+        Gdi::{
+            BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+            GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
+            HGDIOBJ, SRCCOPY,
+        },
     },
     System::{
         DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
         Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
         Ole::{CF_DIB, CF_UNICODETEXT},
-        Threading::GetCurrentThreadId,
+        Threading::{GetCurrentProcessId, GetCurrentThreadId},
     },
     UI::{
         Input::KeyboardAndMouse::{
@@ -28,8 +31,12 @@ use windows_sys::Win32::{
             MOD_WIN,
         },
         WindowsAndMessaging::{
-            DispatchMessageW, GetMessageW, GetSystemMetrics, PostThreadMessageW, TranslateMessage,
-            MSG, SM_CXSCREEN, SM_CYSCREEN, WM_APP, WM_HOTKEY,
+            DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetSystemMetrics,
+            GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostThreadMessageW,
+            TranslateMessage, GWL_EXSTYLE, GW_HWNDNEXT, MSG, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
+            SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_APP,
+            WM_HOTKEY, WS_EX_TOOLWINDOW,
         },
     },
 };
@@ -37,6 +44,11 @@ use windows_sys::Win32::{
 const MAX_PIXELS: u64 = 40_000_000;
 const HOTKEY_ID: i32 = 1;
 const WAKE_MESSAGE: u32 = WM_APP + 1;
+/// 收起工作台后等焦点回到别的应用的时间；超时后按 Z 序找第一个其它应用的窗口。
+const FOCUS_TIMEOUT: Duration = Duration::from_secs(3);
+/// 前台一直是本进程的窗口时，连续几次轮询后不再等待。
+const FOCUS_STUCK_POLLS: u32 = 3;
+const FOCUS_POLL: Duration = Duration::from_millis(40);
 
 pub struct Screen {
     pub width: u32,
@@ -53,6 +65,18 @@ pub fn display_size() -> (u32, u32) {
     }
 }
 
+/// 虚拟桌面的物理像素范围：多显示器时左上角可能为负。
+fn desktop_bounds() -> (i32, i32, u32, u32) {
+    unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(0) as u32,
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(0) as u32,
+        )
+    }
+}
+
 /// 抓取主屏幕。`region` 使用物理像素，坐标已由调用方校验。
 pub fn grab(region: Option<(u32, u32, u32, u32)>) -> Result<Screen, String> {
     let (width, height) = display_size();
@@ -62,7 +86,7 @@ pub fn grab(region: Option<(u32, u32, u32, u32)>) -> Result<Screen, String> {
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
         return Err("主屏幕尺寸超出截图上限".into());
     }
-    let rgba = capture(width, height)?;
+    let rgba = capture_rect(0, 0, width, height)?;
     let (x, y, w, h) = match region {
         None => (0, 0, width, height),
         Some(region) => {
@@ -93,7 +117,128 @@ pub fn grab(region: Option<(u32, u32, u32, u32)>) -> Result<Screen, String> {
     })
 }
 
-fn capture(width: u32, height: u32) -> Result<Vec<u8>, String> {
+/// 抓取当前窗口。工作台收起后焦点可能还没回到目标窗口，这里最多等 `FOCUS_TIMEOUT`；
+/// 前台一直是本进程的窗口时不再等待，直接按 Z 序取第一个其它应用的窗口。
+pub fn grab_window() -> Result<Screen, String> {
+    let deadline = Instant::now() + FOCUS_TIMEOUT;
+    let mut stuck = 0;
+    loop {
+        let foreground = unsafe { GetForegroundWindow() };
+        if is_target(foreground) {
+            return shoot(foreground);
+        }
+        stuck = if is_own_process(foreground) {
+            stuck + 1
+        } else {
+            0
+        };
+        if stuck >= FOCUS_STUCK_POLLS || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(FOCUS_POLL);
+    }
+    let window = front_window().ok_or("没有找到可截取的窗口，请先切换到目标窗口再试")?;
+    shoot(window)
+}
+
+/// 按 Z 序找第一个可以截取的其它应用窗口。
+fn front_window() -> Option<HWND> {
+    let mut window = unsafe { GetTopWindow(std::ptr::null_mut()) };
+    while !window.is_null() {
+        if is_target(window) {
+            return Some(window);
+        }
+        window = unsafe { GetWindow(window, GW_HWNDNEXT) };
+    }
+    None
+}
+
+/// 按窗口矩形抓屏：先取 DWM 可视边框，再裁到虚拟桌面内。
+fn shoot(window: HWND) -> Result<Screen, String> {
+    let frame = window_frame(window).ok_or("无法读取目标窗口的位置")?;
+    let (x, y, width, height) =
+        super::clip_to_desktop(frame, desktop_bounds()).ok_or("目标窗口不在可见屏幕内")?;
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err("目标窗口尺寸超出截图上限".into());
+    }
+    Ok(Screen {
+        width,
+        height,
+        rgba: capture_rect(x, y, width, height)?,
+    })
+}
+
+/// 窗口在物理像素下的矩形。优先用 DWM 可视边框，避开窗口阴影与最大化的屏幕外边框。
+fn window_frame(window: HWND) -> Option<(i32, i32, u32, u32)> {
+    let mut bounds: RECT = unsafe { std::mem::zeroed() };
+    let mut rect: RECT = unsafe { std::mem::zeroed() };
+    let dwm = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            &mut bounds as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    let source = if dwm == 0 {
+        bounds
+    } else if unsafe { GetWindowRect(window, &mut rect) } != 0 {
+        rect
+    } else {
+        return None;
+    };
+    let width = (source.right - source.left).max(0) as u32;
+    let height = (source.bottom - source.top).max(0) as u32;
+    (width > 1 && height > 1).then_some((source.left, source.top, width, height))
+}
+
+fn is_own_process(window: HWND) -> bool {
+    let mut process = 0u32;
+    unsafe { GetWindowThreadProcessId(window, &mut process) };
+    process != 0 && process == unsafe { GetCurrentProcessId() }
+}
+
+/// 桌面、任务栏这类外壳窗口不是用户想截的「当前窗口」。
+fn is_shell_window(window: HWND) -> bool {
+    let mut buffer = [0u16; 32];
+    let length = unsafe { GetClassNameW(window, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if length <= 0 {
+        return false;
+    }
+    matches!(
+        String::from_utf16_lossy(&buffer[..length as usize]).as_str(),
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
+/// 可作为「当前窗口」的目标：其它进程、可见、未最小化、有标题、不是工具窗口或后台挂起的窗口。
+fn is_target(window: HWND) -> bool {
+    if window.is_null() || is_own_process(window) || is_shell_window(window) {
+        return false;
+    }
+    unsafe {
+        if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
+            return false;
+        }
+        if (GetWindowLongW(window, GWL_EXSTYLE) as u32) & WS_EX_TOOLWINDOW != 0 {
+            return false;
+        }
+        if GetWindowTextLengthW(window) == 0 {
+            return false;
+        }
+        // 被 DWM 隐藏的窗口（UWP 后台、切换虚拟桌面时的窗口）看起来是可见的，实际抓不到。
+        let mut cloaked = 0u32;
+        let result = DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED as u32,
+            &mut cloaked as *mut u32 as *mut c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        result != 0 || cloaked == 0
+    }
+}
+
+fn capture_rect(x: i32, y: i32, width: u32, height: u32) -> Result<Vec<u8>, String> {
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
         if screen.is_null() {
@@ -118,8 +263,8 @@ fn capture(width: u32, height: u32) -> Result<Vec<u8>, String> {
             width as i32,
             height as i32,
             screen,
-            0,
-            0,
+            x,
+            y,
             SRCCOPY | CAPTUREBLT,
         ) != 0;
         let mut info: BITMAPINFO = std::mem::zeroed();
