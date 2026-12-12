@@ -8,24 +8,24 @@
   background: linear-gradient(150deg, var(--lift), var(--page) 75%);
 }
 .dashboard-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 11px; }
-.dashboard-header h1 { margin: 0 0 4px; font-size: 23px; }
-.dashboard-header p { margin: 0; color: var(--muted); font-size: 11px; }
+.dashboard-header h1 { margin: 0 0 4px; font-size: var(--text-title); }
+.dashboard-header p { margin: 0; color: var(--muted); font-size: var(--text-xs); }
 .dashboard-live-row { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-.dashboard-live { font-size: 11px; color: var(--heading); }
+.dashboard-live { font-size: var(--text-xs); color: var(--heading); }
 .dashboard-live[data-live="true"] { color: var(--accent); }
 .dashboard-live[data-live="true"]::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--mint); }
 .dashboard .metric-card { min-height: 117px; }
 .dashboard-processes { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; margin-top: 11px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .process-header { display: flex; align-items: center; justify-content: space-between; padding: 9px 13px; gap: 12px; }
 .process-header div { display: flex; align-items: baseline; gap: 9px; }
-.process-header h2 { margin: 0; font-size: 14px; }
-#process-count, .process-pages { color: var(--muted); font-size: 11px; }
-#process-search { color: inherit; background: var(--input); border: 1px solid var(--strong-line); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 11px; }
+.process-header h2 { margin: 0; font-size: var(--text-body); }
+#process-count, .process-pages { color: var(--muted); font-size: var(--text-xs); }
+#process-search { min-height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); color: inherit; background: var(--input); border: 1px solid var(--strong-line); border-radius: var(--control-radius-sm); font: inherit; font-size: var(--control-font-sm); }
 .process-table-area { --process-row-height: 24px; min-height: 0; overflow: hidden; }
 .dashboard table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
-.dashboard th, .dashboard td { border-top: 1px solid var(--line); padding: 4px 13px; text-align: right; font-size: 11px; height: var(--process-row-height); }
+.dashboard th, .dashboard td { border-top: 1px solid var(--line); padding: 4px 13px; text-align: right; font-size: var(--text-xs); height: var(--process-row-height); }
 .dashboard th { background: var(--nav); color: var(--heading); }
-.dashboard th button { background: transparent; padding: 0 3px; border: 0; font-size: 11px; }
+.dashboard th button { min-height: 0; background: transparent; padding: 0 3px; border: 0; font-size: var(--text-xs); }
 .dashboard th:first-child, .dashboard td:first-child { width: 52%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dashboard th[aria-sort] { color: var(--accent); }
 .dashboard th[aria-sort="ascending"] button::after { content: ' ↑'; }
@@ -35,7 +35,7 @@
 .process-cpu .metric-meter { width: 36px; height: 4px; }
 .process-cpu .metric-meter i { background: var(--mint); }
 .process-pages { padding: 5px 12px; justify-content: flex-end; border-top: 1px solid var(--line); }
-.process-pages button { padding: 0 8px; min-height: 20px; }
+.process-pages button { padding: 0 var(--control-pad-x-xs); min-height: var(--control-h-xs); }
 @media (max-width: 800px) {
   .dashboard { padding-inline: 11px; }
   .dashboard .metric-grid { gap: 7px; }
@@ -45,7 +45,7 @@
   .main-window > #app > .top nav button { padding-inline: 11px; }
 }
 
-.dashboard-live-row button { padding: 5px 9px; }
+.dashboard-live-row button { min-height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); font-size: var(--control-font-sm); }
 #dashboard-pause[aria-pressed="true"] { color: var(--accent); border-color: var(--accent-line); }
 .process-header { min-height: 44px; }
 .process-pages { min-height: 31px; }

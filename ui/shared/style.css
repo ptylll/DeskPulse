@@ -2,7 +2,7 @@
 
 :root {
   color-scheme: dark;
-  font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: var(--text-body) -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   background: var(--page);
   color: var(--text);
   accent-color: var(--accent);
@@ -35,6 +35,28 @@
   --canvas: var(--page);
   --overlay-bar: var(--panel);
   --overlay-label: var(--panel);
+
+  /* 字号阶梯：不再出现 9.5 / 10 / 10.5 这类碎值。 */
+  --text-xxs: 10.5px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-body: 14px;
+  --text-lg: 17px;
+  --text-title: 22px;
+  --text-hero: 26px;
+
+  /* 控件尺度：按钮、下拉框、输入框共用，保证并排时基线一致。 */
+  --control-h: 30px;
+  --control-h-sm: 26px;
+  --control-h-xs: 24px;
+  --control-radius: 8px;
+  --control-radius-sm: 7px;
+  --control-pad-x: 12px;
+  --control-pad-x-sm: 9px;
+  --control-pad-x-xs: 6px;
+  --control-font: 13px;
+  --control-font-sm: 12px;
 }
 
 :root[data-theme="light"] {
@@ -54,10 +76,35 @@
 [hidden] { display: none !important; }
 body { margin: 0; height: 100vh; display: grid; grid-template-rows: 75px minmax(0, 1fr); }
 button {
-  appearance: none; border: 1px solid var(--line); border-radius: 8px;
-  padding: 8px 12px; background: var(--button); color: inherit; font: inherit;
-  white-space: nowrap; cursor: pointer;
+  appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: var(--control-h); padding: 0 var(--control-pad-x);
+  border: 1px solid var(--line); border-radius: var(--control-radius);
+  background: var(--button); color: inherit; font: inherit; font-size: var(--control-font);
+  line-height: 1.2; white-space: nowrap; cursor: pointer;
 }
+select, input[type="text"], input[type="search"], input[type="number"],
+input[type="email"], input[type="password"], input[type="url"] {
+  min-height: var(--control-h); padding: 0 10px;
+  border: 1px solid var(--line); border-radius: var(--control-radius);
+  background: var(--input); color: inherit;
+  font: inherit; font-size: var(--control-font); line-height: 1.2;
+}
+select {
+  appearance: none; padding-right: 26px; cursor: pointer;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 15px) calc(50% - 1px), calc(100% - 10px) calc(50% - 1px);
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+textarea {
+  padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--control-radius);
+  background: var(--input); color: inherit; font: inherit; font-size: var(--control-font);
+  line-height: 1.45;
+}
+input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-color: var(--accent); }
+input[type="color"] { padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--input); }
 button:hover:not(:disabled) { filter: brightness(1.17); }
 :root[data-theme="light"] button:hover:not(:disabled) { filter: brightness(.96); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -65,11 +112,11 @@ button:disabled { opacity: .42; cursor: default; }
 button.primary { background: var(--accent); color: var(--on-accent); font-weight: 650; }
 button.danger { color: var(--danger-text); border-color: var(--danger-line); background: var(--danger-bg); }
 nav { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--nav); }
-nav button { padding-inline: 18px; background: transparent; color: var(--muted); border-color: transparent; }
+nav button { padding-inline: 16px; background: transparent; color: var(--muted); border-color: transparent; }
 nav button[aria-pressed="true"] { color: var(--accent); background: var(--selected); }
 dialog { width: min(460px, 90vw); border: 1px solid var(--line); border-radius: 14px; padding: 22px; background: var(--button); color: inherit; }
 dialog::backdrop { background: #0008; }
-dialog h2 { margin-top: 0; font-size: 18px; }
+dialog h2 { margin-top: 0; font-size: var(--text-lg); }
 dialog p { overflow-wrap: anywhere; color: var(--muted); }
 dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 0; }
 

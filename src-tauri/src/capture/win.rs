@@ -259,7 +259,7 @@ fn set_clipboard(format: u32, bytes: &[u8]) -> Result<(), String> {
             return Err("剪贴板被其他应用占用，请稍后重试".into());
         }
         EmptyClipboard();
-        let stored = SetClipboardData(format, handle as *mut c_void);
+        let stored = SetClipboardData(format, handle);
         CloseClipboard();
         if stored.is_null() {
             GlobalFree(handle);

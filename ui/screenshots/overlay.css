@@ -22,17 +22,17 @@ body.overlay {
 #hint, #dimensions {
   position: fixed; padding: 5px 8px; border-radius: 6px; pointer-events: none;
   color: var(--text); background: var(--overlay-label); box-shadow: 0 4px 18px #08131b80;
-  font-size: 12px; font-variant-numeric: tabular-nums;
+  font-size: var(--text-sm); font-variant-numeric: tabular-nums;
 }
 #hint { top: 22px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 30px); }
 #start-actions {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 5px;
   padding: 5px; border: 1px solid var(--line); border-radius: 9px; background: var(--overlay-bar);
 }
-#start-actions button { padding: 5px 8px; font-size: 12px; }
+#start-actions button { min-height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); font-size: var(--control-font-sm); }
 #loupe {
   position: fixed; z-index: 1; pointer-events: none; padding: 4px; border: 1px solid var(--line);
-  border-radius: 8px; color: var(--text); background: var(--overlay-label); text-align: center; font: 11px monospace;
+  border-radius: 8px; color: var(--text); background: var(--overlay-label); text-align: center; font: var(--text-xs) monospace;
 }
 .loupe-sample { position: relative; line-height: 0; background: var(--canvas); }
 .loupe-sample::after { content: ''; position: absolute; inset: 48px; border: 1px solid var(--capture-guide); outline: 1px solid #222; }
@@ -45,10 +45,12 @@ body.overlay {
 .tools-row { display: flex; align-items: center; gap: 3px; }
 .tools-row + .tools-row { border-left: 1px solid var(--line); padding-left: 5px; }
 #tools button {
-  min-width: 26px; height: 27px; padding: 2px 5px; border-radius: 5px; background: var(--button);
+  min-width: var(--control-h-sm); height: var(--control-h-sm); padding: 0 6px;
+  border-radius: var(--control-radius-sm); background: var(--button); font-size: var(--control-font-sm);
 }
-#tools .outputs button { font-size: 11px; }
+#tools .outputs button { font-size: var(--text-sm); }
 #tools button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent-line); background: var(--selected); }
 #tools button.primary { background: var(--accent); }
-#tools input[type="color"] { width: 24px; height: 24px; padding: 0; }
-.overlay textarea { width: 100%; background: var(--input); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 7px; }
+#tools input[type="color"] { width: var(--control-h-sm); height: var(--control-h-sm); padding: 0; }
+.overlay textarea { width: 100%; background: var(--input); color: inherit; border: 1px solid var(--line);
+  border-radius: var(--control-radius-sm); padding: 7px 9px; }

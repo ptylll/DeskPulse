@@ -187,7 +187,26 @@ fn battery() -> Option<Battery> {
 
 #[cfg(windows)]
 fn battery() -> Option<Battery> {
-    None
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+    // BatteryFlag: 128 表示没有电池，255 表示未知。
+    const NO_BATTERY: u8 = 128;
+    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 || status.BatteryLifePercent > 100 {
+        return None;
+    }
+    if status.BatteryFlag == NO_BATTERY || status.BatteryFlag == 255 {
+        return None;
+    }
+    Some(Battery {
+        percent: status.BatteryLifePercent,
+        source: if status.ACLineStatus == 1 {
+            "电源适配器"
+        } else {
+            "电池供电"
+        },
+        charging: status.BatteryFlag & 8 != 0,
+    })
 }
 
 fn per_second(counters: (u64, u64), interval: Duration) -> (u64, u64) {

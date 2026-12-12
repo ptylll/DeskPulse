@@ -17,9 +17,20 @@ export interface DelaySetting {
   seconds: number;
 }
 
+/** 截图输出偏好：目录、文件名模板与保存后的动作。 */
+export interface OutputSetting {
+  /** 空字符串表示每次保存都弹对话框。 */
+  directory: string;
+  /** 支持 {date} 与 {time} 占位符。 */
+  template: string;
+  auto_copy: boolean;
+  auto_save: boolean;
+}
+
 export interface CaptureSettings {
   shortcut: ShortcutSetting;
   delay: DelaySetting;
+  output: OutputSetting;
 }
 
 export const defaultShortcut: ShortcutSetting = {
@@ -31,9 +42,17 @@ export const defaultShortcut: ShortcutSetting = {
   ctrl: isWindows,
 };
 
+export const defaultOutput: OutputSetting = {
+  directory: '',
+  template: 'DeskPulse-{date}-{time}',
+  auto_copy: false,
+  auto_save: false,
+};
+
 export const defaultSettings: CaptureSettings = {
   shortcut: defaultShortcut,
   delay: { enabled: false, seconds: 3 },
+  output: defaultOutput,
 };
 
 export const delayRange = { min: 1, max: 10 } as const;
@@ -104,11 +123,18 @@ export const modifierHint = isWindows ? 'Ctrl、Alt、Shift 或 Win' : '⌘、�
 function normalize(value: Partial<CaptureSettings> | null | undefined): CaptureSettings {
   const shortcut = { ...defaultShortcut, ...(value?.shortcut ?? {}) };
   const delay = { ...defaultSettings.delay, ...(value?.delay ?? {}) };
+  const output = { ...defaultOutput, ...(value?.output ?? {}) };
   return {
     shortcut,
     delay: {
       enabled: !!delay.enabled,
       seconds: Math.min(delayRange.max, Math.max(delayRange.min, Number(delay.seconds) || defaultSettings.delay.seconds)),
+    },
+    output: {
+      directory: typeof output.directory === 'string' ? output.directory : '',
+      template: output.template?.trim() ? output.template : defaultOutput.template,
+      auto_copy: !!output.auto_copy,
+      auto_save: !!output.auto_save,
     },
   };
 }
@@ -129,6 +155,12 @@ export async function saveShortcut(shortcut: ShortcutSetting): Promise<CaptureSe
 
 export async function saveDelay(delay: DelaySetting): Promise<CaptureSettings> {
   await invoke('save_capture_delay', { delay });
+  broadcast();
+  return readCaptureSettings();
+}
+
+export async function saveOutput(output: OutputSetting): Promise<CaptureSettings> {
+  await invoke('save_capture_output', { output });
   broadcast();
   return readCaptureSettings();
 }

@@ -261,12 +261,6 @@ pub fn delete_large_files(
     (result, freed_bytes)
 }
 
-/// 只基于扫描结果生成计划，不涉及自定义目录。
-#[cfg(test)]
-pub fn plan(home: &Path, rows: &[Entry], paths: &[String], running: &str) -> CleanupPlan {
-    plan_with_custom(home, rows, paths, running, &[], &AtomicBool::new(false))
-}
-
 pub fn move_cache(
     home: &Path,
     rows: &mut Vec<Entry>,

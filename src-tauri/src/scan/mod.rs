@@ -234,7 +234,6 @@ impl DirPool {
         if let Ok(mut idle) = self.idle.lock() {
             if idle.len() < DIR_WORKERS {
                 idle.push(sender);
-                return;
             }
         }
         // 池子满了就让这个线程收到断开信号后自行退出。
@@ -727,7 +726,7 @@ impl IndexNode {
     pub fn footprint(&self) -> usize {
         let children = self.children.as_deref().unwrap_or_default();
         let own = std::mem::size_of::<IndexNode>() + self.path.len() + self.title.len();
-        own + children.len() * std::mem::size_of::<IndexNode>()
+        own + std::mem::size_of_val(children)
             + children.iter().map(IndexNode::footprint).sum::<usize>()
     }
 }
@@ -945,9 +944,7 @@ fn directory_identity(_: &fs::Metadata) -> String {
 
 fn cache_path(home: &Path, relative: &Path) -> Option<(PathBuf, fs::Metadata)> {
     let mut path = fs::canonicalize(home).ok()?;
-    if path.parent().is_none() {
-        return None;
-    }
+    path.parent()?;
     let mut meta = fs::symlink_metadata(&path).ok()?;
     let root_device = device(&meta);
     for part in relative.components() {
@@ -1009,6 +1006,8 @@ fn children_of(home: &Path, relative: &Path) -> Vec<(String, bool)> {
 }
 
 #[cfg(test)]
+/// 供缓存测试直接调用的入口；应用内走 `caches_reported` 版本。
+#[allow(dead_code)]
 pub fn caches(home: &Path, cancelled: &AtomicBool, running: &str) -> Scan {
     caches_reported(
         home,
@@ -1692,19 +1691,16 @@ mod tests {
             (true, Some(60 * 1024 * 1024)),
             "超过 50 MB 且比上次大才标记"
         );
-        assert_eq!(
-            reappearance("/tmp/grew", 40 * 1024 * 1024, &last).0,
-            false,
+        assert!(
+            !reappearance("/tmp/grew", 40 * 1024 * 1024, &last).0,
             "不足 50 MB 不标记"
         );
-        assert_eq!(
-            reappearance("/tmp/grew", 30 * 1024 * 1024, &last).0,
-            false,
+        assert!(
+            !reappearance("/tmp/grew", 30 * 1024 * 1024, &last).0,
             "比上次小不标记"
         );
-        assert_eq!(
-            reappearance("/tmp/small", 1024, &last).0,
-            false,
+        assert!(
+            !reappearance("/tmp/small", 1024, &last).0,
             "没有历史记录不标记"
         );
     }

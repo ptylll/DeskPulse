@@ -1,4 +1,5 @@
 import { invoke as call, type Region } from '../shared/tauri';
+import { saveCapture } from '../shared/capture-save';
 import {
   onCaptureSettingsChange, readCaptureSettings, shortcutLabel, type CaptureSettings,
 } from '../shared/capture-settings';
@@ -450,7 +451,8 @@ export function mountWorkbench(root: HTMLElement): () => void {
     status('图片已复制');
   });
   node('save').onclick = () => run(async () => {
-    status(await call<boolean>('save_capture', await png()) ? 'PNG 已保存' : '已取消保存');
+    const saved = await saveCapture(await png());
+    status(saved ? 'PNG 已保存：' + saved : '已取消保存');
   });
   node('pin').onclick = () => run(async () => {
     await call('pin_capture', await png());

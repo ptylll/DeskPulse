@@ -62,7 +62,7 @@ defineExpose({ open });
 .theme-dialog { max-height: calc(100vh - 32px); padding: 20px; }
 .theme-dialog h2 { margin-bottom: 14px; }
 .theme-section + .theme-section { margin-top: 14px; }
-.theme-section h3 { margin: 0 0 7px; color: var(--muted); font-size: 12px; }
+.theme-section h3 { margin: 0 0 7px; color: var(--muted); font-size: var(--text-sm); }
 .palette-options, .appearance-options { display: grid; gap: 8px; }
 .palette-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .appearance-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
