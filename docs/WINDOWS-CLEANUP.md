@@ -125,5 +125,6 @@ macOS 侧无法在本机执行原生流程，交付时列出需要实机核对�
 2. 单元测试覆盖：规则表分组与默认勾选、Chromium profile 展开、Firefox 独立 profile 叶子、运行中进程名匹配、根目录解析（含环境变量缺失时回退到 `%USERPROFILE%\AppData`）、`cache_path` 拒绝重解析点与跨卷、Windows 目录身份在删除重建后变化、守卫拒绝文档/桌面/`AppData` 各级、Windows 夹具走完扫描 → 计划 → 执行并逐项给出原因。
 3. 真实主目录只读扫描（`cargo test --bin disklens windows_real_cache -- --ignored`）：命中 19 组规则、182 个候选，Chrome 因正在运行全部标记不可清理，npm、Cargo、Gradle、pip、Yarn 命中预期目录，文档与桌面未进入列表。
 4. 回收站真实写入尚未执行（自动化里用改名代替），列在人工验收项。
+5. PR 的 Checks（Frontend types、Rust formatting、Rust checks (macOS)、Rust checks (Windows)）四个 job 全绿。
 
 macOS 侧需要实机核对：`Library` 规则仍能扫描与清理、废纸篓文案与恢复入口、`has_native_tools` 改为两端为真后入口仍正常、`cargo test` 通过（CI 覆盖编译与测试）。
