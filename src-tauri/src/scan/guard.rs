@@ -325,7 +325,7 @@ mod tests {
 }
 
 #[cfg(all(test, windows))]
-mod windows_tests {
+mod protected_tests {
     use super::*;
 
     fn fixture() -> (tempfile::TempDir, PathBuf) {

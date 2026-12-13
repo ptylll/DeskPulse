@@ -4,8 +4,8 @@ import { errorText, invoke } from '../shared/tauri';
 import { size } from '../shared/format';
 import { fileManagerName, trashName } from '../shared/platform';
 import { autoSelect, cacheBlockReason, defaultChecked, GROUP_LABELS, GROUP_ORDER, RISK_LABELS,
-  totalOf, type BatchCleanupResult, type Catalog, type CleanupPlan, type CleanupRecord, type Entry,
-  type PlanItem } from './storage';
+  type BatchCleanupResult, type Catalog, type CleanupPlan, type CleanupRecord, type CleanupRecordItem,
+  type Entry, type PlanItem } from './storage';
 
 const props = defineProps<{ apply: (paths: string[]) => Promise<BatchCleanupResult> }>();
 const emit = defineEmits<{ rescan: [moved: boolean] }>();
@@ -192,6 +192,12 @@ function rescan(): void {
   emit('rescan', !!result.value?.moved.length);
 }
 
+/** 历史条目的处置方式标签：可恢复、未移入，或直接删除（首版不产生）。 */
+function historyLabel(item: CleanupRecordItem): string {
+  if (!item.ok) return '未移入' + trashName;
+  return item.disposition === 'purge' ? '已删除，不可恢复' : '可恢复';
+}
+
 function planName(item: PlanItem): string {
   return nameForPath(item.path) || item.title;
 }
@@ -213,17 +219,17 @@ defineExpose({ open });
         <p class="cleanup-scope">范围 · {{ scope }}</p>
         <p v-if="scopePath" class="cleanup-scope scope-path" :title="scopePath">{{ scopePath }}</p>
         <p v-if="result" class="cleanup-summary" role="status">
-          已移入{{ trashName }} {{ result.moved.length }} 项<template v-if="result.moved.length"> · 逻辑大小 {{ size(totalOf(movedRows), 2) }}</template><template v-if="result.skipped.length"> · 跳过 {{ result.skipped.length }} 项</template>
+          已移入{{ trashName }} {{ result.moved.length }} 项<template v-if="result.moved.length"> · 可恢复 {{ size(result.trashed_bytes, 2) }}</template><template v-if="result.skipped.length"> · 跳过 {{ result.skipped.length }} 项</template>
         </p>
         <p v-else-if="tab === 'plan' && plan" class="cleanup-summary" aria-live="polite">
-          计划移入{{ trashName }} {{ plan.items.length }} 项 · 逻辑大小 {{ size(planBytes, 2) }}<template v-if="plan.blocked.length"> · 另有 {{ plan.blocked.length }} 项不可清理</template>
+          计划移入{{ trashName }} {{ plan.items.length }} 项 · 可恢复大小 {{ size(planBytes, 2) }}<template v-if="plan.blocked.length"> · 另有 {{ plan.blocked.length }} 项不可清理</template>
         </p>
         <p v-else-if="tab === 'history'" class="cleanup-summary">
-          <template v-if="lastCleanup">上次清理 {{ new Date(lastCleanup.finished_at).toLocaleString('zh-CN') }} · 逻辑大小 {{ size(lastCleanup.freed_bytes, 2) }}</template>
+          <template v-if="lastCleanup">上次清理 {{ new Date(lastCleanup.finished_at).toLocaleString('zh-CN') }} · 可恢复 {{ size(lastCleanup.freed_bytes, 2) }} · 已释放 {{ size(lastCleanup.released_bytes ?? 0, 2) }}</template>
           <template v-else>从未清理</template>
         </p>
         <p v-else-if="groups.length" class="cleanup-summary" aria-live="polite">
-          已选 {{ selectedRows.length }} 项 · {{ size(selectedBytes, 2) }} 逻辑大小
+          已选 {{ selectedRows.length }} 项 · {{ size(selectedBytes, 2) }} · 移入{{ trashName }}后可恢复
         </p>
         <p v-else-if="blocked.length">当前没有可以移入{{ trashName }}的项目。</p>
         <p v-else>{{ scopePath ? '该目录内没有找到匹配现有规则的缓存。' : '本次扫描没有发现可清理的缓存。' }}</p>
@@ -261,14 +267,15 @@ defineExpose({ open });
         <p v-if="!history.length" class="cleanup-note">还没有清理记录。</p>
         <details v-for="(record, index) in history" :key="record.finished_at + '-' + index" :open="historyOpen === index">
           <summary @click.prevent="historyOpen = historyOpen === index ? -1 : index">
-            {{ new Date(record.finished_at).toLocaleString('zh-CN') }} · 成功 {{ record.succeeded }} · 失败 {{ record.failed }} · 逻辑大小 {{ size(record.freed_bytes, 2) }}
+            {{ new Date(record.finished_at).toLocaleString('zh-CN') }} · 成功 {{ record.succeeded }} · 失败 {{ record.failed }} · 可恢复 {{ size(record.freed_bytes, 2) }} · 已释放 {{ size(record.released_bytes ?? 0, 2) }}
           </summary>
           <ul>
             <li v-for="item in record.items" :key="item.path" class="cleanup-row">
               <div class="cleanup-file">
-                <strong>{{ (item.ok ? '已移入' : '未移入') + trashName }} · {{ riskLabel(item.risk) }}</strong>
+                <strong>{{ historyLabel(item) }} · {{ riskLabel(item.risk) }}<template v-if="item.ok && item.risk === 'safe'"> · 自动重建</template></strong>
                 <small :title="item.path">{{ item.path }}</small>
-                <small v-if="item.reason">{{ item.reason }}</small>
+                <small v-if="item.recovery" class="recovery">{{ item.recovery }}</small>
+                <small v-else-if="item.reason">{{ item.reason }}</small>
               </div>
               <span class="cleanup-size">{{ size(item.size, 2) }}</span>
             </li>
@@ -278,7 +285,7 @@ defineExpose({ open });
 
       <div v-else-if="tab === 'plan' && plan" class="cleanup-list">
         <section aria-label="计划清理">
-          <h3>将移入{{ trashName }} · {{ plan.items.length }} 项 · 逻辑大小 {{ size(planBytes, 2) }}</h3>
+          <h3>将移入{{ trashName }} · {{ plan.items.length }} 项 · 可恢复大小 {{ size(planBytes, 2) }}</h3>
           <ul>
             <li v-for="item in plan.items" :key="item.path" class="cleanup-row">
               <div class="cleanup-file">
@@ -368,15 +375,15 @@ defineExpose({ open });
       </template>
 
       <p v-if="result?.moved.length" class="cleanup-note">
-        以上是移入{{ trashName }}的逻辑大小，按扫描时的统计。文件仍在{{ trashName }}里占用磁盘空间，清空{{ trashName }}后才真正释放；在{{ fileManagerName }}中右键可「放回原处」恢复。
+        可恢复 {{ size(result.trashed_bytes, 2) }}，本次实际释放 {{ size(result.released_bytes, 2) }}。文件仍在{{ trashName }}里占用磁盘空间，清空{{ trashName }}后才真正释放；在{{ fileManagerName }}中右键可「放回原处」恢复。
       </p>
       <p v-else-if="tab === 'history' && history.length" class="cleanup-note">
-        历史里的逻辑大小是当次成功移入{{ trashName }}的条目大小之和。清空{{ trashName }}前，这些文件仍占用磁盘空间。
+        历史里的「可恢复」是当次成功移入{{ trashName }}的条目大小之和，「已释放」是确认不再占用磁盘的字节数。清空{{ trashName }}前，可恢复的文件仍占用磁盘空间，可在{{ trashName }}里右键还原。
       </p>
       <p v-else-if="!result && blocked.length && !groups.length" class="cleanup-note">退出相关应用或处理扫描问题后，可以重新扫描。</p>
       <p v-if="error" class="cleanup-error" role="alert">{{ error }}</p>
       <menu>
-        <button v-if="result?.moved.length" type="button" @click="openTrash">打开{{ trashName }}</button>
+        <button v-if="result?.moved.length || (tab === 'history' && history.length)" type="button" @click="openTrash">打开{{ trashName }}</button>
         <button v-if="(scopePath && result?.moved.length) || result?.skipped.length || (!result && blocked.length && !groups.length)"
           type="button" @click="rescan">{{ scopePath && result?.moved.length ? '刷新磁盘图' : '重新扫描' }}</button>
         <button ref="dismiss" type="button" autofocus :disabled="submitting" @click="dialog?.close()">{{ result || !groups.length ? '完成' : '取消' }}</button>

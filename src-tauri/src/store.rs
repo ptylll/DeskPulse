@@ -10,6 +10,10 @@ pub const HISTORY_LIMIT: usize = 50;
 const HISTORY_FILE: &str = "cleanup-history.json";
 const CUSTOM_FILE: &str = "custom-dirs.json";
 
+fn default_disposition() -> String {
+    "trash".into()
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct CleanupItem {
     pub path: String,
@@ -19,6 +23,12 @@ pub struct CleanupItem {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// 处置方式：`trash` 表示移入废纸篓／回收站，可还原；`purge` 为直接删除（首版不产生）。
+    #[serde(default = "default_disposition")]
+    pub disposition: String,
+    /// 该条目清理后如何恢复，来自计划阶段的说明。
+    #[serde(default)]
+    pub recovery: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -29,10 +39,14 @@ pub struct CleanupRecord {
     pub succeeded: usize,
     pub failed: usize,
     pub skipped: usize,
-    /// 成功移入废纸篓的条目逻辑大小之和，不是已经释放的磁盘空间：
+    /// 成功移入废纸篓／回收站条目的逻辑大小之和，不是已经释放的磁盘空间：
     /// 文件仍在废纸篓里占空间，清空废纸篓后才真正释放。
-    /// 字段名沿用历史文件的键，避免破坏已有记录。
-    pub freed_bytes: u64,
+    /// 对外仍沿用历史文件的键 `freed_bytes`，升级与回退都能读到旧值。
+    #[serde(rename = "freed_bytes")]
+    pub trashed_bytes: u64,
+    /// 真正不再占用磁盘的字节数。首版只有移入废纸篓一种处置方式，旧记录缺省为 0。
+    #[serde(default)]
+    pub released_bytes: u64,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -124,7 +138,7 @@ pub fn save_custom_dirs(dir: &Path, dirs: &[String]) -> Result<(), String> {
     write_atomic(&path_in(dir, CUSTOM_FILE), &body)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -137,11 +151,14 @@ mod tests {
                 risk: "safe".into(),
                 ok: true,
                 reason: None,
+                disposition: "trash".into(),
+                recovery: "缓存会在下次启动时自动重建。".into(),
             }],
             succeeded: 1,
             failed: 0,
             skipped: 0,
-            freed_bytes: 1024,
+            trashed_bytes: 1024,
+            released_bytes: 0,
         }
     }
 
@@ -175,6 +192,31 @@ mod tests {
         fs::write(&path, br#"{"version":99,"entries":[]}"#).unwrap();
         assert!(load_history(dir).is_empty());
         assert!(append_history(dir, record(2, "/tmp/item")).is_err());
+    }
+
+    #[test]
+    fn legacy_history_without_new_fields_loads_as_restorable() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        // 旧版本写出的记录：只有 freed_bytes，没有处置方式、恢复说明与已释放字段。
+        let body = r#"{"version":1,"entries":[{"finished_at":7,"items":[{"path":"/tmp/old","size":2048,"risk":"safe","ok":true}],"succeeded":1,"failed":0,"skipped":0,"freed_bytes":2048}]}"#;
+        fs::write(path_in(dir, HISTORY_FILE), body).unwrap();
+        let history = load_history(dir);
+        assert_eq!(history.len(), 1);
+        let legacy = &history[0];
+        assert_eq!(
+            legacy.trashed_bytes, 2048,
+            "旧键 freed_bytes 读到可恢复大小"
+        );
+        assert_eq!(legacy.released_bytes, 0, "旧记录没有已释放信息");
+        assert_eq!(legacy.items[0].disposition, "trash");
+        assert!(legacy.items[0].recovery.is_empty());
+        // 追加新记录后，旧记录连同默认值一起保留，文件仍是可读结构。
+        append_history(dir, record(8, "/tmp/new")).unwrap();
+        let history = load_history(dir);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].items[0].disposition, "trash");
+        assert_eq!(history[1].released_bytes, 0);
     }
 
     #[test]

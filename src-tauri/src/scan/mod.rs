@@ -1842,7 +1842,7 @@ mod tests {
 
     /// Windows 夹具：把「主目录」放在临时目录里，本地应用数据与临时目录也指过去。
     #[cfg(windows)]
-    fn windows_roots() -> (tempfile::TempDir, PathBuf, PathBuf, Roots) {
+    fn app_data_roots() -> (tempfile::TempDir, PathBuf, PathBuf, Roots) {
         let temp = tempfile::tempdir().expect("创建临时目录");
         let home = fs::canonicalize(temp.path()).expect("解析临时目录");
         let local = home.join("AppData/Local");
@@ -1873,8 +1873,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_cache_scan_resolves_app_data_roots_and_flags_running_apps() {
-        let (_temp, home, local, roots) = windows_roots();
+    fn cache_scan_resolves_app_data_roots_and_flags_running_apps() {
+        let (_temp, home, local, roots) = app_data_roots();
         let report = scan_caches_reported(
             &roots,
             &AtomicBool::new(false),
@@ -1929,8 +1929,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_validates_rejects_a_replaced_cache_directory() {
-        let (_temp, _home, _local, roots) = windows_roots();
+    fn validates_rejects_a_replaced_cache_directory() {
+        let (_temp, _home, _local, roots) = app_data_roots();
         let report = scan_caches_reported(
             &roots,
             &AtomicBool::new(false),
@@ -1956,11 +1956,11 @@ mod tests {
     }
 
     /// 手动验证用：扫描真实 Windows 主目录，核对规则命中的目录与大小是否合理。
-    /// 运行：cargo test --bin disklens windows_real_cache -- --ignored --nocapture
+    /// 运行：cargo test --bin disklens real_windows_cache -- --ignored --nocapture
     #[cfg(windows)]
     #[test]
     #[ignore = "手动验证：扫描真实 Windows 缓存目录"]
-    fn windows_real_cache_scan_lists_known_apps() {
+    fn real_windows_cache_scan_lists_known_apps() {
         let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
             return;
         };

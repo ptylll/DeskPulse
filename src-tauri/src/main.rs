@@ -137,8 +137,10 @@ struct CleanupOutcome {
     outcome: &'static str,
     moved: usize,
     failed: usize,
-    /// 成功移入废纸篓条目的逻辑大小之和；文件仍在废纸篓里占空间。
-    freed_bytes: u64,
+    /// 成功移入废纸篓／回收站条目的逻辑大小之和；文件仍在废纸篓里占空间，可恢复。
+    trashed_bytes: u64,
+    /// 真正不再占用磁盘的字节数；首版只有移入废纸篓一种处置方式，恒为 0。
+    released_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
 }
@@ -276,7 +278,8 @@ impl Drop for CleanupGuard {
                 outcome: "failed",
                 moved: 0,
                 failed: 0,
-                freed_bytes: 0,
+                trashed_bytes: 0,
+                released_bytes: 0,
                 message: Some("清理意外终止".into()),
             });
         }
@@ -622,7 +625,7 @@ async fn trash_cache(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let home = home(&app)?;
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -901,11 +904,6 @@ async fn start_cleanup(
         );
         done.set(result.moved.len());
         failed.set(result.skipped.len());
-        let freed_bytes = planned
-            .iter()
-            .filter(|item| result.moved.contains(&item.path))
-            .map(|item| item.size)
-            .sum();
         let record = store::CleanupRecord {
             finished_at: now_millis(),
             items: planned
@@ -920,24 +918,27 @@ async fn start_cleanup(
                         .iter()
                         .find(|skipped| skipped.path == item.path)
                         .map(|skipped| skipped.reason.clone()),
+                    disposition: "trash".into(),
+                    recovery: item.recovery.clone(),
                 })
                 .collect(),
             succeeded: result.moved.len(),
             failed: result.skipped.len(),
             skipped: plan.blocked.len(),
-            freed_bytes,
+            trashed_bytes: result.trashed_bytes,
+            released_bytes: result.released_bytes,
         };
         let _ = store::append_history(&dir, record);
         if let Ok(mut session) = cleanup_state.session.lock() {
             session.rows = rows;
         }
-        Ok::<_, String>((result, freed_bytes))
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|error| error.to_string())?;
 
     match result {
-        Ok((result, freed_bytes)) => {
+        Ok(result) => {
             let outcome = if result.skipped.is_empty() {
                 "completed"
             } else if result.moved.is_empty() {
@@ -951,7 +952,8 @@ async fn start_cleanup(
                 outcome,
                 moved: result.moved.len(),
                 failed: result.skipped.len(),
-                freed_bytes,
+                trashed_bytes: result.trashed_bytes,
+                released_bytes: result.released_bytes,
                 message: None,
             });
             Ok(result)
@@ -963,7 +965,8 @@ async fn start_cleanup(
                 outcome: "failed",
                 moved: 0,
                 failed: 0,
-                freed_bytes: 0,
+                trashed_bytes: 0,
+                released_bytes: 0,
                 message: Some(error.clone()),
             });
             Err(error)
@@ -1047,7 +1050,7 @@ async fn delete_large_files(
             }
             let _ = sink_app.emit("cleanup-progress", payload);
         };
-        let (result, freed_bytes) = scan::cleanup::delete_large_files(
+        let result = scan::cleanup::delete_large_files(
             &home,
             &large_files,
             &wanted,
@@ -1069,24 +1072,27 @@ async fn delete_large_files(
                         .iter()
                         .find(|skipped| skipped.path == item.path)
                         .map(|skipped| skipped.reason.clone()),
+                    disposition: "trash".into(),
+                    recovery: item.recovery.clone(),
                 })
                 .collect(),
             succeeded: result.moved.len(),
             failed: result.skipped.len(),
             skipped: blocked_count,
-            freed_bytes,
+            trashed_bytes: result.trashed_bytes,
+            released_bytes: result.released_bytes,
         };
         let _ = store::append_history(&dir, record);
         if let Ok(mut session) = sink_state.session.lock() {
             session.index_invalid = session.root.is_some();
         }
-        Ok::<_, String>((result, freed_bytes))
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|error| error.to_string())?;
 
     match outcome {
-        Ok((result, freed_bytes)) => {
+        Ok(result) => {
             let outcome = if result.skipped.is_empty() {
                 "completed"
             } else if result.moved.is_empty() {
@@ -1100,7 +1106,8 @@ async fn delete_large_files(
                 outcome,
                 moved: result.moved.len(),
                 failed: result.skipped.len(),
-                freed_bytes,
+                trashed_bytes: result.trashed_bytes,
+                released_bytes: result.released_bytes,
                 message: None,
             });
             Ok(result)
@@ -1112,7 +1119,8 @@ async fn delete_large_files(
                 outcome: "failed",
                 moved: 0,
                 failed: 0,
-                freed_bytes: 0,
+                trashed_bytes: 0,
+                released_bytes: 0,
                 message: Some(error.clone()),
             });
             Err(error)

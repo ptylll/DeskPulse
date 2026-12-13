@@ -38,6 +38,12 @@ pub struct CleanupPlan {
 pub struct BatchResult {
     pub moved: Vec<String>,
     pub skipped: Vec<Skipped>,
+    /// 成功移入废纸篓／回收站条目的逻辑大小之和。文件仍在废纸篓里占空间，
+    /// 可以从废纸篓还原，因此这不是「已释放」的磁盘空间。
+    pub trashed_bytes: u64,
+    /// 真正不再占用磁盘的字节数。当前只有「移入废纸篓」一种处置方式，恒为 0；
+    /// 永久删除或用户确认清空废纸篓后才会非零。
+    pub released_bytes: u64,
 }
 
 #[derive(Serialize)]
@@ -218,20 +224,20 @@ pub fn plan_large_files(home: &Path, known: &[LargeFile], paths: &[String]) -> C
 }
 
 /// 逐项执行大文件删除。执行前重新校验守卫，任一项失败不影响其余项。
-/// 返回逐项结果与成功移入废纸篓条目的逻辑大小之和（文件仍在废纸篓里占空间）。
 pub fn delete_large_files(
     home: &Path,
     known: &[LargeFile],
     paths: &[String],
     mut move_to_trash: impl FnMut(&str) -> Result<(), String>,
     mut progress: impl FnMut(usize, usize, &str),
-) -> (BatchResult, u64) {
+) -> BatchResult {
     let mut seen = HashSet::new();
     let mut result = BatchResult {
         moved: Vec::new(),
         skipped: Vec::new(),
+        trashed_bytes: 0,
+        released_bytes: 0,
     };
-    let mut freed_bytes = 0;
     let total = paths.len();
     for (index, path) in paths.iter().enumerate() {
         progress(index, total, path);
@@ -249,7 +255,7 @@ pub fn delete_large_files(
         })();
         match outcome {
             Ok(size) => {
-                freed_bytes += size;
+                result.trashed_bytes += size;
                 result.moved.push(path.clone());
             }
             Err(reason) => result.skipped.push(Skipped {
@@ -259,7 +265,7 @@ pub fn delete_large_files(
         }
     }
     progress(total, total, "");
-    (result, freed_bytes)
+    result
 }
 
 /// 只基于扫描结果生成计划，不涉及自定义目录；仅 macOS 的缓存测试直接调用。
@@ -268,13 +274,14 @@ pub fn plan(home: &Path, rows: &[Entry], paths: &[String], running: &str) -> Cle
     plan_with_custom(home, rows, paths, running, &[], &AtomicBool::new(false))
 }
 
+/// 移动单个缓存目录，成功时返回它的逻辑大小（不是已释放的字节数）。
 pub fn move_cache(
     roots: &Roots,
     rows: &mut Vec<Entry>,
     path: &str,
     running: &str,
     move_to_trash: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let index = rows
         .iter()
         .position(|entry| entry.path == path && entry.skipped == 0)
@@ -287,9 +294,10 @@ pub fn move_cache(
         return Err("缓存路径已变化，请重新扫描".into());
     }
     guard::check(roots.home(), Path::new(path)).map_err(GuardReject::reason)?;
+    let size = entry.bytes.parse::<u64>().unwrap_or(0);
     move_to_trash(path)?;
     rows.remove(index);
-    Ok(())
+    Ok(size)
 }
 
 /// 逐项执行计划。任一项失败不影响其余项，结果逐项返回。
@@ -306,6 +314,8 @@ pub fn execute_with_custom(
     let mut result = BatchResult {
         moved: Vec::new(),
         skipped: Vec::new(),
+        trashed_bytes: 0,
+        released_bytes: 0,
     };
     let total = paths.len();
     for (index, path) in paths.iter().enumerate() {
@@ -314,20 +324,28 @@ pub fn execute_with_custom(
             continue;
         }
         let custom = !rows.iter().any(|entry| entry.path == *path);
-        let outcome = if custom {
+        let outcome: Result<u64, String> = if custom {
             if custom_owner(custom_dirs, path).is_none() {
                 Err("不在本次扫描结果中，请重新扫描".to_owned())
+            } else if let Err(reject) = guard::check(roots.home(), Path::new(path)) {
+                Err(reject.reason())
             } else {
-                match guard::check(roots.home(), Path::new(path)) {
-                    Err(reject) => Err(reject.reason()),
-                    Ok(()) => move_to_trash(path),
+                // 自定义目录不在扫描行里，移动前再统计一次大小，只用于可恢复大小。
+                let (size, skipped) = directory_size(Path::new(path), &AtomicBool::new(false));
+                if skipped > 0 {
+                    Err("扫描不完整，请重新扫描".to_owned())
+                } else {
+                    move_to_trash(path).map(|()| size)
                 }
             }
         } else {
             move_cache(roots, rows, path, running, &mut move_to_trash)
         };
         match outcome {
-            Ok(()) => result.moved.push(path.clone()),
+            Ok(size) => {
+                result.trashed_bytes += size;
+                result.moved.push(path.clone());
+            }
             Err(reason) => result.skipped.push(Skipped {
                 path: path.clone(),
                 reason,
@@ -539,7 +557,7 @@ mod tests {
         assert_eq!(plan.items[0].risk, RiskLevel::MayLoseData);
         assert_eq!(plan.items[0].recovery, LARGE_FILE_RECOVERY);
         let mut acted = Vec::new();
-        let (result, freed) = delete_large_files(
+        let result = delete_large_files(
             &home,
             &known,
             &paths,
@@ -554,7 +572,8 @@ mod tests {
             vec![cache_file.to_string_lossy().into_owned()]
         );
         assert_eq!(result.skipped.len(), 1);
-        assert_eq!(freed, 7);
+        assert_eq!(result.trashed_bytes, 7, "只有成功移入的条目计入可恢复大小");
+        assert_eq!(result.released_bytes, 0, "移入废纸篓不等于已释放");
         assert_eq!(acted.len(), 1, "执行前守卫应拦住受保护路径");
     }
 
@@ -644,22 +663,27 @@ mod tests {
                     risk: format!("{:?}", item.risk),
                     ok: result.moved.contains(&item.path),
                     reason: None,
+                    disposition: "trash".into(),
+                    recovery: item.recovery.clone(),
                 })
                 .collect(),
             succeeded: result.moved.len(),
             failed: result.skipped.len(),
             skipped: plan.blocked.len(),
-            freed_bytes: plan.total,
+            trashed_bytes: result.trashed_bytes,
+            released_bytes: 0,
         };
         crate::store::append_history(&home, record).expect("写入清理历史");
         let history = crate::store::load_history(&home);
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].succeeded, 1);
-        assert_eq!(history[0].freed_bytes, plan.total);
+        assert_eq!(history[0].trashed_bytes, result.trashed_bytes);
+        assert_eq!(history[0].released_bytes, 0);
         println!(
-            "历史已写入：{} 条，释放 {} 字节",
+            "历史已写入：{} 条，可恢复 {} 字节，已释放 {} 字节",
             history.len(),
-            history[0].freed_bytes
+            history[0].trashed_bytes,
+            history[0].released_bytes
         );
     }
 
@@ -766,7 +790,7 @@ mod tests {
 
 /// Windows：假缓存目录走完整链路（扫描 → 计划 → 逐项执行），用改名代替真实回收站。
 #[cfg(all(test, windows))]
-mod windows_tests {
+mod recycle_tests {
     use super::*;
     use crate::scan::{caches_with_roots, Roots};
     use std::fs;
@@ -833,6 +857,8 @@ mod windows_tests {
         );
         assert_eq!(result.moved.len(), 2);
         assert_eq!(result.skipped.len(), 1);
+        assert_eq!(result.trashed_bytes, 7, "成功移动的两项大小之和");
+        assert_eq!(result.released_bytes, 0, "移入回收站不等于已释放");
         assert!(!npm.exists() && !code.exists(), "已移入回收目录");
         assert!(documents.exists(), "文档目录没有被处理");
         assert!(fs::read(bucket.join("_cacache").join("index")).is_ok());
@@ -860,6 +886,40 @@ mod windows_tests {
         assert!(result.moved.is_empty());
         assert_eq!(result.skipped.len(), 1);
         assert!(result.skipped[0].reason.contains("仍在运行"));
+        assert_eq!(result.trashed_bytes, 0, "全部失败时可恢复大小为 0");
+        assert_eq!(result.released_bytes, 0);
+    }
+
+    #[test]
+    fn partial_success_counts_each_path_once_and_skips_failures() {
+        let (_temp, home, roots) = fixture();
+        let report = caches_with_roots(&roots, &AtomicBool::new(false), "");
+        let npm = home
+            .join(r"AppData\Local\npm-cache\_cacache")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let code = home
+            .join(r"AppData\Roaming\Code\Cache")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        // npm 重复传两次，code 所属应用仍在运行：重复只算一次，失败项不进入可恢复大小。
+        let paths = vec![npm.clone(), npm.clone(), code];
+        let mut rows = report.rows;
+        let result = execute_with_custom(
+            &roots,
+            &mut rows,
+            &paths,
+            "code.exe",
+            &[],
+            |_| Ok(()),
+            |_, _, _| {},
+        );
+        assert_eq!(result.moved, vec![npm]);
+        assert_eq!(result.skipped.len(), 1);
+        assert_eq!(result.trashed_bytes, 3, "重复路径只算一次，失败项不计入");
+        assert_eq!(result.released_bytes, 0);
     }
 
     #[test]

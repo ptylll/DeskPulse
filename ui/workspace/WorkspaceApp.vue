@@ -283,8 +283,8 @@ function applyCleanupFinished(payload: CleanupOutcome): void {
   const target = payload.kind === 'large' ? diskState.value : cachesState.value;
   target.status = payload.outcome === 'failed'
     ? (payload.message || '清理失败')
-    : '已移入' + trashName + ' ' + payload.moved + ' 项 · 逻辑大小 ' + size(payload.freed_bytes, 2) +
-      (payload.failed ? ' · 跳过 ' + payload.failed + ' 项' : '');
+    : '已移入' + trashName + ' ' + payload.moved + ' 项 · 可恢复 ' + size(payload.trashed_bytes, 2) +
+      (payload.failed ? ' · 跳过 ' + payload.failed + ' 项' : ' · 清空后释放');
   // 清理会改变磁盘内容，磁盘页索引随之后端已标记失效；另一页的显示不受影响。
   diskState.value.indexStale = true;
   if (payload.kind === 'large') {
@@ -470,7 +470,7 @@ async function confirmLargeDelete(): Promise<void> {
       : null;
     diskState.value.largeSelected = [];
     diskState.value.status = result.moved.length
-      ? '已移入' + trashName + ' ' + result.moved.length + ' 项 · 重新扫描可更新磁盘图'
+      ? '已移入' + trashName + ' ' + result.moved.length + ' 项 · 可恢复 ' + size(result.trashed_bytes, 2) + ' · 重新扫描可更新磁盘图'
       : '未删除任何文件';
     diskState.value.indexStale = true;
   } catch (reason) {
@@ -660,8 +660,8 @@ async function finishTrash(): Promise<void> {
   if (confirmation.value?.returnValue !== 'trash' || !row || diskBusy.value) return;
   status.value = '正在移入' + trashName + '…';
   try {
-    await invoke('trash_cache', { path: row.path });
-    await scan(null, true, row.title + ' 已移入' + trashName + ' · ');
+    const trashed = await invoke<number>('trash_cache', { path: row.path });
+    await scan(null, true, row.title + ' 已移入' + trashName + ' · 可恢复 ' + size(trashed, 2) + ' · ');
   } catch (reason) {
     status.value = errorText(reason);
   }
@@ -679,7 +679,7 @@ async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
     if (related) {
       diskState.value.indexStale = true;
       target.status = result.moved.length
-        ? '已移入' + trashName + ' ' + result.moved.length + ' 项 · 重新扫描可更新磁盘图'
+        ? '已移入' + trashName + ' ' + result.moved.length + ' 项 · 可恢复 ' + size(result.trashed_bytes, 2) + ' · 重新扫描可更新磁盘图'
         : '未移动任何项目';
       return result;
     }
@@ -693,7 +693,7 @@ async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
     target.apps = target.apps.map(app => ({ ...app, candidates: app.candidates - (removedByApp.get(app.name) ?? 0) }));
     target.selected = -1;
     target.cachePage = 0;
-    cacheStatus('已移入' + trashName + ' ' + result.moved.length + ' 项 · ', target);
+    cacheStatus('已移入' + trashName + ' ' + result.moved.length + ' 项 · 可恢复 ' + size(result.trashed_bytes, 2) + ' · ', target);
     return result;
   } catch (reason) {
     target.status = errorText(reason);
