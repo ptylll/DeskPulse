@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import { errorText, invoke } from '../shared/tauri';
 import { size } from '../shared/format';
+import { fileManagerName, trashName } from '../shared/platform';
 import { autoSelect, cacheBlockReason, defaultChecked, GROUP_LABELS, GROUP_ORDER, RISK_LABELS,
   totalOf, type BatchCleanupResult, type Catalog, type CleanupPlan, type CleanupRecord, type Entry,
   type PlanItem } from './storage';
@@ -212,10 +213,10 @@ defineExpose({ open });
         <p class="cleanup-scope">范围 · {{ scope }}</p>
         <p v-if="scopePath" class="cleanup-scope scope-path" :title="scopePath">{{ scopePath }}</p>
         <p v-if="result" class="cleanup-summary" role="status">
-          已移入废纸篓 {{ result.moved.length }} 项<template v-if="result.moved.length"> · 逻辑大小 {{ size(totalOf(movedRows), 2) }}</template><template v-if="result.skipped.length"> · 跳过 {{ result.skipped.length }} 项</template>
+          已移入{{ trashName }} {{ result.moved.length }} 项<template v-if="result.moved.length"> · 逻辑大小 {{ size(totalOf(movedRows), 2) }}</template><template v-if="result.skipped.length"> · 跳过 {{ result.skipped.length }} 项</template>
         </p>
         <p v-else-if="tab === 'plan' && plan" class="cleanup-summary" aria-live="polite">
-          计划移入废纸篓 {{ plan.items.length }} 项 · 逻辑大小 {{ size(planBytes, 2) }}<template v-if="plan.blocked.length"> · 另有 {{ plan.blocked.length }} 项不可清理</template>
+          计划移入{{ trashName }} {{ plan.items.length }} 项 · 逻辑大小 {{ size(planBytes, 2) }}<template v-if="plan.blocked.length"> · 另有 {{ plan.blocked.length }} 项不可清理</template>
         </p>
         <p v-else-if="tab === 'history'" class="cleanup-summary">
           <template v-if="lastCleanup">上次清理 {{ new Date(lastCleanup.finished_at).toLocaleString('zh-CN') }} · 逻辑大小 {{ size(lastCleanup.freed_bytes, 2) }}</template>
@@ -224,7 +225,7 @@ defineExpose({ open });
         <p v-else-if="groups.length" class="cleanup-summary" aria-live="polite">
           已选 {{ selectedRows.length }} 项 · {{ size(selectedBytes, 2) }} 逻辑大小
         </p>
-        <p v-else-if="blocked.length">当前没有可以移入废纸篓的项目。</p>
+        <p v-else-if="blocked.length">当前没有可以移入{{ trashName }}的项目。</p>
         <p v-else>{{ scopePath ? '该目录内没有找到匹配现有规则的缓存。' : '本次扫描没有发现可清理的缓存。' }}</p>
       </header>
 
@@ -245,8 +246,8 @@ defineExpose({ open });
             </li>
           </ul>
         </section>
-        <section v-if="movedRows.length" aria-label="已移入废纸篓">
-          <h3>已移入废纸篓 · {{ movedRows.length }} 项</h3>
+        <section v-if="movedRows.length" :aria-label="'已移入' + trashName">
+          <h3>已移入{{ trashName }} · {{ movedRows.length }} 项</h3>
           <ul>
             <li v-for="row in movedRows" :key="row.path" class="cleanup-row">
               <div class="cleanup-file"><strong>{{ entryName(row) }}</strong><small :title="row.path">{{ row.path }}</small></div>
@@ -265,7 +266,7 @@ defineExpose({ open });
           <ul>
             <li v-for="item in record.items" :key="item.path" class="cleanup-row">
               <div class="cleanup-file">
-                <strong>{{ item.ok ? '已移入废纸篓' : '未移入废纸篓' }} · {{ riskLabel(item.risk) }}</strong>
+                <strong>{{ (item.ok ? '已移入' : '未移入') + trashName }} · {{ riskLabel(item.risk) }}</strong>
                 <small :title="item.path">{{ item.path }}</small>
                 <small v-if="item.reason">{{ item.reason }}</small>
               </div>
@@ -277,7 +278,7 @@ defineExpose({ open });
 
       <div v-else-if="tab === 'plan' && plan" class="cleanup-list">
         <section aria-label="计划清理">
-          <h3>将移入废纸篓 · {{ plan.items.length }} 项 · 逻辑大小 {{ size(planBytes, 2) }}</h3>
+          <h3>将移入{{ trashName }} · {{ plan.items.length }} 项 · 逻辑大小 {{ size(planBytes, 2) }}</h3>
           <ul>
             <li v-for="item in plan.items" :key="item.path" class="cleanup-row">
               <div class="cleanup-file">
@@ -367,15 +368,15 @@ defineExpose({ open });
       </template>
 
       <p v-if="result?.moved.length" class="cleanup-note">
-        以上是移入废纸篓的逻辑大小，按扫描时的统计。文件仍在废纸篓里占用磁盘空间，清空废纸篓后才真正释放；在 Finder 中右键可「放回原处」恢复。
+        以上是移入{{ trashName }}的逻辑大小，按扫描时的统计。文件仍在{{ trashName }}里占用磁盘空间，清空{{ trashName }}后才真正释放；在{{ fileManagerName }}中右键可「放回原处」恢复。
       </p>
       <p v-else-if="tab === 'history' && history.length" class="cleanup-note">
-        历史里的逻辑大小是当次成功移入废纸篓的条目大小之和。清空废纸篓前，这些文件仍占用磁盘空间。
+        历史里的逻辑大小是当次成功移入{{ trashName }}的条目大小之和。清空{{ trashName }}前，这些文件仍占用磁盘空间。
       </p>
       <p v-else-if="!result && blocked.length && !groups.length" class="cleanup-note">退出相关应用或处理扫描问题后，可以重新扫描。</p>
       <p v-if="error" class="cleanup-error" role="alert">{{ error }}</p>
       <menu>
-        <button v-if="result?.moved.length" type="button" @click="openTrash">打开废纸篓</button>
+        <button v-if="result?.moved.length" type="button" @click="openTrash">打开{{ trashName }}</button>
         <button v-if="(scopePath && result?.moved.length) || result?.skipped.length || (!result && blocked.length && !groups.length)"
           type="button" @click="rescan">{{ scopePath && result?.moved.length ? '刷新磁盘图' : '重新扫描' }}</button>
         <button ref="dismiss" type="button" autofocus :disabled="submitting" @click="dialog?.close()">{{ result || !groups.length ? '完成' : '取消' }}</button>
@@ -385,7 +386,7 @@ defineExpose({ open });
         </button>
         <button v-if="!result && tab === 'plan' && plan" type="button" class="danger"
           :disabled="submitting || !plan.items.length || !confirmed" @click="apply">
-          {{ submitting ? '正在清理…' : confirmed ? '确认移入废纸篓 ' + plan.items.length + ' 项' : '请先确认高风险项' }}
+          {{ submitting ? '正在清理…' : confirmed ? '确认移入' + trashName + ' ' + plan.items.length + ' 项' : '请先确认高风险项' }}
         </button>
       </menu>
     </div>

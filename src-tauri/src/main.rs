@@ -290,9 +290,6 @@ async fn scan_folder(
     path: Option<String>,
     caches: bool,
 ) -> Result<Scan, String> {
-    if caches && !cfg!(target_os = "macos") {
-        return Err("应用缓存清理目前只支持 macOS".into());
-    }
     let root = match (caches, path) {
         (false, Some(path)) if Path::new(&path).is_absolute() => PathBuf::from(path),
         (false, Some(_)) => return Err("请选择绝对路径".into()),
@@ -333,7 +330,7 @@ async fn scan_folder(
         let sink = move |payload: ScanProgress| publish_progress(&scan_app, &sink_state, payload);
         let mut tracker = scan::Tracker::new(token, Some(&sink));
         if caches {
-            scan::running_bundle_ids().map(|running| {
+            scan::running_apps().map(|running| {
                 let last_sizes = last_cleanup_sizes(&dir);
                 scan::caches_reported(
                     &root,
@@ -562,7 +559,7 @@ async fn scan_related_caches(
         selected
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let result = scan::running_bundle_ids().and_then(|running| {
+        let result = scan::running_apps().and_then(|running| {
             scan::related_caches(
                 &home,
                 &selected,
@@ -626,9 +623,6 @@ async fn trash_cache(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<(), String> {
-    if !cfg!(target_os = "macos") {
-        return Err("应用缓存清理目前只支持 macOS".into());
-    }
     let home = home(&app)?;
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -636,8 +630,9 @@ async fn trash_cache(
         if session.active || session.kind != ScanKind::Caches {
             return Err("请先扫描应用缓存".into());
         }
-        let running = scan::running_bundle_ids()?;
-        scan::cleanup::move_cache(&home, &mut session.rows, &path, &running, move_to_trash)
+        let running = scan::running_apps()?;
+        let roots = scan::Roots::resolve(&home);
+        scan::cleanup::move_cache(&roots, &mut session.rows, &path, &running, move_to_trash)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -650,8 +645,8 @@ async fn trash_caches(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<scan::cleanup::BatchResult, String> {
-    if !cfg!(target_os = "macos") || window.label() != "main" {
-        return Err("批量清理仅支持 macOS 主窗口".into());
+    if window.label() != "main" {
+        return Err("批量清理只从主窗口发起".into());
     }
     let home = home(&app)?;
     let state = state.inner().clone();
@@ -660,9 +655,10 @@ async fn trash_caches(
         if session.active || session.kind != ScanKind::Caches {
             return Err("请先扫描应用缓存".into());
         }
-        let running = scan::running_bundle_ids()?;
+        let running = scan::running_apps()?;
+        let roots = scan::Roots::resolve(&home);
         Ok(scan::cleanup::move_batch(
-            &home,
+            &roots,
             &mut session.rows,
             paths,
             &running,
@@ -680,9 +676,6 @@ async fn plan_cleanup(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<CleanupPlan, String> {
-    if !cfg!(target_os = "macos") {
-        return Err("应用缓存清理目前只支持 macOS".into());
-    }
     let home = home(&app)?;
     let dir = data_dir(&app)?;
     let state = state.inner().clone();
@@ -698,7 +691,7 @@ async fn plan_cleanup(
                 store::load_custom_dirs(&dir),
             )
         };
-        let running = scan::running_bundle_ids().unwrap_or_default();
+        let running = scan::running_apps().unwrap_or_default();
         let plan = scan::cleanup::plan_with_custom(
             &home,
             &rows,
@@ -821,9 +814,6 @@ async fn start_cleanup(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<scan::cleanup::BatchResult, String> {
-    if !cfg!(target_os = "macos") {
-        return Err("应用缓存清理目前只支持 macOS".into());
-    }
     let home = home(&app)?;
     let dir = data_dir(&app)?;
     let state = state.inner().clone();
@@ -859,7 +849,7 @@ async fn start_cleanup(
                 store::load_custom_dirs(&dir),
             )
         };
-        let running = scan::running_bundle_ids().unwrap_or_default();
+        let running = scan::running_apps().unwrap_or_default();
         let plan = scan::cleanup::plan_with_custom(
             &home,
             &rows,
@@ -894,8 +884,9 @@ async fn start_cleanup(
             }
             let _ = cleanup_app.emit("cleanup-progress", payload);
         };
+        let roots = scan::Roots::resolve(&home);
         let result = scan::cleanup::execute_with_custom(
-            &home,
+            &roots,
             &mut rows,
             &wanted,
             &running,
@@ -1173,17 +1164,28 @@ fn remove_custom_dir(app: AppHandle, path: String) -> Result<Vec<String>, String
 
 #[tauri::command]
 async fn open_trash(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    if !cfg!(target_os = "macos") || window.label() != "main" {
-        return Err("仅支持从 macOS 主窗口打开废纸篓".into());
+    if window.label() != "main" {
+        return Err("只从主窗口打开回收站或废纸篓".into());
     }
-    let path = home(&app)?.join(".Trash");
     tauri::async_runtime::spawn_blocking(move || {
-        let status = Command::new("/usr/bin/open")
-            .arg(path)
-            .status()
-            .map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        let _ = &app;
+        #[cfg(target_os = "macos")]
+        let mut command = {
+            let mut command = Command::new("/usr/bin/open");
+            command.arg(home(&app)?.join(".Trash"));
+            command
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let root = std::env::var_os("SystemRoot").ok_or("找不到 Windows 系统目录")?;
+            let mut command = Command::new(PathBuf::from(root).join("explorer.exe"));
+            command.arg("shell:RecycleBinFolder");
+            command
+        };
+        let status = command.status().map_err(|error| error.to_string())?;
         if !status.success() {
-            return Err("无法打开废纸篓，请在 Finder 中打开".into());
+            return Err("无法打开回收站或废纸篓，请在系统中手动打开".into());
         }
         Ok(())
     })
@@ -1193,7 +1195,7 @@ async fn open_trash(app: AppHandle, window: WebviewWindow) -> Result<(), String>
 
 #[tauri::command]
 fn has_native_tools() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", windows))
 }
 
 #[tauri::command]

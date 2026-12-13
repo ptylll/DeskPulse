@@ -28,6 +28,7 @@ impl GuardReject {
 }
 
 /// 主目录下必须原样保留的用户数据目录：目标与其任何祖先、子孙都不允许清理。
+#[cfg(unix)]
 const PROTECTED_TREES: &[&str] = &[
     "Documents",
     "Desktop",
@@ -40,10 +41,40 @@ const PROTECTED_TREES: &[&str] = &[
     ".ssh",
 ];
 
+#[cfg(windows)]
+const PROTECTED_TREES: &[&str] = &[
+    "Documents",
+    "Desktop",
+    "Downloads",
+    "Pictures",
+    "Music",
+    "Videos",
+    "OneDrive",
+    "Favorites",
+    ".ssh",
+    "AppData\\Roaming\\Microsoft\\Windows",
+    "AppData\\Roaming\\Microsoft\\Crypto",
+    "AppData\\Roaming\\Microsoft\\Protect",
+    "AppData\\Local\\Microsoft\\Credentials",
+    "AppData\\Roaming\\Microsoft\\Credentials",
+    "AppData\\Roaming\\Microsoft\\SystemCertificates",
+];
+
 /// 只允许作为「祖先」存在：清理这些目录会连带删掉受保护数据，因此等于它们也拒绝。
+#[cfg(unix)]
 const PROTECTED_ANCESTORS: &[&str] = &["", "Library"];
 
+#[cfg(windows)]
+const PROTECTED_ANCESTORS: &[&str] = &[
+    "",
+    "AppData",
+    "AppData\\Local",
+    "AppData\\Roaming",
+    "AppData\\LocalLow",
+];
+
 /// 受保护路径的展示文案，用于在界面上说明哪些位置不会被清理。
+#[cfg(unix)]
 pub const PROTECTED_LABELS: &[&str] = &[
     "个人文件夹（主目录本身）",
     "~/Library",
@@ -58,6 +89,17 @@ pub const PROTECTED_LABELS: &[&str] = &[
     "~/.ssh",
 ];
 
+#[cfg(windows)]
+pub const PROTECTED_LABELS: &[&str] = &[
+    "个人文件夹（%USERPROFILE% 本身）",
+    "%LOCALAPPDATA%、%APPDATA% 及其父目录",
+    "文档、桌面、下载、图片、音乐、视频",
+    "OneDrive 同步目录",
+    "收藏夹与 %USERPROFILE%\\.ssh",
+    "AppData\\Roaming\\Microsoft\\Windows（开始菜单与系统设置）",
+    "AppData 下的 Crypto、Protect、Credentials、SystemCertificates",
+];
+
 #[cfg(unix)]
 fn device(meta: &fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt;
@@ -67,6 +109,26 @@ fn device(meta: &fs::Metadata) -> u64 {
 #[cfg(windows)]
 fn device(_meta: &fs::Metadata) -> u64 {
     0
+}
+
+/// 两个真实路径是否在同一个卷上。Windows 用卷序列号，目标被换成另一块盘上的挂载点也能识别。
+fn same_volume(root: &Path, target: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = target;
+        let _ = root;
+        true
+    }
+    #[cfg(windows)]
+    {
+        match (
+            crate::scan::win::volume_serial(root),
+            crate::scan::win::volume_serial(target),
+        ) {
+            (Some(left), Some(right)) => left == right,
+            _ => false,
+        }
+    }
 }
 
 /// 允许根：用户主目录与用户临时目录。返回真实路径。
@@ -88,10 +150,25 @@ fn label(relative: &str) -> &'static str {
     match relative {
         "" => "用户主目录",
         "Library" => "~/Library",
-        "Documents" => "~/Documents",
-        "Desktop" => "~/Desktop",
-        "Downloads" => "~/Downloads",
+        "Documents" => "文档目录",
+        "Desktop" => "桌面",
+        "Downloads" => "下载目录",
+        "Pictures" => "图片目录",
+        "Music" => "音乐目录",
+        "Videos" => "视频目录",
+        "OneDrive" => "OneDrive 同步目录",
+        "Favorites" => "收藏夹",
         "Library/Keychains" => "~/Library/Keychains",
+        "AppData" => "%APPDATA% 的父目录",
+        "AppData/Local" => "%LOCALAPPDATA%",
+        "AppData/Roaming" => "%APPDATA%",
+        "AppData/LocalLow" => "%LOCALAPPDATA%Low",
+        "AppData/Roaming/Microsoft/Windows" => "Windows 系统设置与开始菜单",
+        "AppData/Roaming/Microsoft/Crypto" => "系统密钥数据",
+        "AppData/Roaming/Microsoft/Protect" => "系统密钥数据",
+        "AppData/Local/Microsoft/Credentials" => "凭据数据",
+        "AppData/Roaming/Microsoft/Credentials" => "凭据数据",
+        "AppData/Roaming/Microsoft/SystemCertificates" => "系统证书",
         "Library/Mobile Documents" => "iCloud 同步目录",
         "Library/Mail" => "邮件数据",
         "Library/Messages" => "信息数据",
@@ -99,6 +176,15 @@ fn label(relative: &str) -> &'static str {
         ".ssh" => "~/.ssh",
         _ => "受保护目录",
     }
+}
+
+/// 把受保护条目的相对写法统一成当前平台的路径分隔符。
+fn join_relative(base: &Path, relative: &str) -> PathBuf {
+    let mut path = base.to_path_buf();
+    for part in relative.split(['/', '\\']).filter(|part| !part.is_empty()) {
+        path.push(part);
+    }
+    path
 }
 
 /// 校验单个清理目标。计划生成与执行前各调用一次。
@@ -127,21 +213,17 @@ pub fn check(home: &Path, target: &Path) -> Result<(), GuardReject> {
     }
     let target_meta = fs::metadata(&target_real).map_err(|_| GuardReject::Unresolvable)?;
     let root_meta = fs::metadata(root).map_err(|_| GuardReject::Unresolvable)?;
-    if device(&target_meta) != device(&root_meta) {
+    if device(&target_meta) != device(&root_meta) || !same_volume(root, &target_real) {
         return Err(GuardReject::CrossDevice);
     }
     for relative in PROTECTED_ANCESTORS {
-        let protected = if relative.is_empty() {
-            home_real.clone()
-        } else {
-            home_real.join(relative)
-        };
+        let protected = join_relative(&home_real, relative);
         if target_real == protected || protected.starts_with(&target_real) {
             return Err(GuardReject::Protected(label(relative)));
         }
     }
     for relative in PROTECTED_TREES {
-        let protected = home_real.join(relative);
+        let protected = join_relative(&home_real, relative);
         if target_real == protected
             || target_real.starts_with(&protected)
             || protected.starts_with(&target_real)
@@ -237,6 +319,96 @@ mod tests {
         let (_temp, home) = fixture();
         assert_eq!(
             check(&home, &home.join("Library/Caches/gone")),
+            Err(GuardReject::Unresolvable)
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(temp.path()).unwrap();
+        for relative in [
+            "AppData\\Local\\Temp",
+            "AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache",
+            "AppData\\Roaming\\Code\\Cache",
+            "AppData\\Roaming\\Microsoft\\Windows\\Start Menu",
+            "AppData\\Local\\Microsoft\\Credentials",
+            "Documents\\work",
+            "Desktop",
+            "Downloads",
+            "Pictures",
+            "OneDrive",
+            ".ssh",
+        ] {
+            fs::create_dir_all(home.join(relative)).unwrap();
+        }
+        (temp, home)
+    }
+
+    #[test]
+    fn cache_directories_are_allowed() {
+        let (_temp, home) = fixture();
+        assert!(check(
+            &home,
+            &home.join("AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache")
+        )
+        .is_ok());
+        assert!(check(&home, &home.join("AppData\\Roaming\\Code\\Cache")).is_ok());
+    }
+
+    #[test]
+    fn user_data_and_app_data_roots_are_protected() {
+        let (_temp, home) = fixture();
+        for relative in [
+            "",
+            "AppData",
+            "AppData\\Local",
+            "AppData\\Roaming",
+            "Documents",
+            "Documents\\work",
+            "Desktop",
+            "Downloads",
+            "Pictures",
+            "OneDrive",
+            ".ssh",
+            "AppData\\Roaming\\Microsoft\\Windows",
+            "AppData\\Local\\Microsoft\\Credentials",
+        ] {
+            let target = join_relative(&home, relative);
+            assert!(
+                matches!(
+                    check(&home, &target),
+                    Err(GuardReject::Protected(_) | GuardReject::RootItself)
+                ),
+                "{relative} 应被拒绝"
+            );
+        }
+    }
+
+    #[test]
+    fn junctions_are_rejected() {
+        use std::os::windows::fs::symlink_dir;
+
+        let (temp, home) = fixture();
+        let link = home.join("AppData\\Local\\linked");
+        if symlink_dir(temp.path(), &link).is_ok() {
+            assert_eq!(check(&home, &link), Err(GuardReject::Symlink));
+        }
+    }
+
+    #[test]
+    fn outside_roots_and_missing_paths_are_rejected() {
+        let (_temp, home) = fixture();
+        let outside = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+        assert_eq!(check(&home, &outside), Err(GuardReject::OutsideRoot));
+        assert_eq!(
+            check(&home, &home.join("AppData\\Local\\gone")),
             Err(GuardReject::Unresolvable)
         );
     }

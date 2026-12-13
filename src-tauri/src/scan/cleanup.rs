@@ -1,6 +1,7 @@
 use super::guard::{self, GuardReject};
 use super::{
-    cache_in_use, directory_size, validates, CleanupEligibility, Entry, LargeFile, RiskLevel,
+    cache_in_use, directory_size, validates_with, CleanupEligibility, Entry, LargeFile, RiskLevel,
+    Roots,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -268,7 +269,7 @@ pub fn plan(home: &Path, rows: &[Entry], paths: &[String], running: &str) -> Cle
 }
 
 pub fn move_cache(
-    home: &Path,
+    roots: &Roots,
     rows: &mut Vec<Entry>,
     path: &str,
     running: &str,
@@ -282,10 +283,10 @@ pub fn move_cache(
     if cache_in_use(entry, running) {
         return Err("应用仍在运行，请退出后重新扫描".into());
     }
-    if !validates(home, entry) {
+    if !validates_with(roots, entry) {
         return Err("缓存路径已变化，请重新扫描".into());
     }
-    guard::check(home, Path::new(path)).map_err(GuardReject::reason)?;
+    guard::check(roots.home(), Path::new(path)).map_err(GuardReject::reason)?;
     move_to_trash(path)?;
     rows.remove(index);
     Ok(())
@@ -293,7 +294,7 @@ pub fn move_cache(
 
 /// 逐项执行计划。任一项失败不影响其余项，结果逐项返回。
 pub fn execute_with_custom(
-    home: &Path,
+    roots: &Roots,
     rows: &mut Vec<Entry>,
     paths: &[String],
     running: &str,
@@ -317,13 +318,13 @@ pub fn execute_with_custom(
             if custom_owner(custom_dirs, path).is_none() {
                 Err("不在本次扫描结果中，请重新扫描".to_owned())
             } else {
-                match guard::check(home, Path::new(path)) {
+                match guard::check(roots.home(), Path::new(path)) {
                     Err(reject) => Err(reject.reason()),
                     Ok(()) => move_to_trash(path),
                 }
             }
         } else {
-            move_cache(home, rows, path, running, &mut move_to_trash)
+            move_cache(roots, rows, path, running, &mut move_to_trash)
         };
         match outcome {
             Ok(()) => result.moved.push(path.clone()),
@@ -338,24 +339,24 @@ pub fn execute_with_custom(
 }
 
 pub fn execute(
-    home: &Path,
+    roots: &Roots,
     rows: &mut Vec<Entry>,
     paths: &[String],
     running: &str,
     move_to_trash: impl FnMut(&str) -> Result<(), String>,
     progress: impl FnMut(usize, usize, &str),
 ) -> BatchResult {
-    execute_with_custom(home, rows, paths, running, &[], move_to_trash, progress)
+    execute_with_custom(roots, rows, paths, running, &[], move_to_trash, progress)
 }
 
 pub fn move_batch(
-    home: &Path,
+    roots: &Roots,
     rows: &mut Vec<Entry>,
     paths: Vec<String>,
     running: &str,
     move_to_trash: impl FnMut(&str) -> Result<(), String>,
 ) -> BatchResult {
-    execute(home, rows, &paths, running, move_to_trash, |_, _, _| {})
+    execute(roots, rows, &paths, running, move_to_trash, |_, _, _| {})
 }
 
 #[cfg(all(test, unix))]
@@ -410,8 +411,9 @@ mod tests {
         assert!(eligibility(&npm).is_none());
         assert!(eligibility(&vs_code).is_none());
 
+        let roots = Roots::resolve(&home);
         let single = move_cache(
-            &home,
+            &roots,
             &mut report.rows,
             vs_code.to_str().unwrap(),
             "com.microsoft.VSCode",
@@ -426,7 +428,7 @@ mod tests {
             .to_vec();
         let mut acted_on = Vec::new();
         let result = move_batch(
-            &home,
+            &roots,
             &mut report.rows,
             paths,
             "COM.GOOGLE.CHROME",
@@ -459,7 +461,7 @@ mod tests {
         assert!(plan.blocked[0].blocked.is_some());
 
         let executed = execute(
-            &home,
+            &Roots::resolve(&home),
             &mut report.rows,
             &paths,
             "",
@@ -499,7 +501,7 @@ mod tests {
         assert_eq!(plan.total, 0);
 
         let executed = execute(
-            &home,
+            &Roots::resolve(&home),
             &mut report.rows,
             &paths,
             "",
@@ -595,7 +597,7 @@ mod tests {
         let bucket = home.join(".trash-test");
         fs::create_dir_all(&bucket).unwrap();
         let result = execute_with_custom(
-            &home,
+            &Roots::resolve(&home),
             &mut rows,
             &wanted,
             "",
@@ -759,5 +761,124 @@ mod tests {
         assert_eq!(plan.items[0].size, 4);
         assert_eq!(plan.blocked.len(), 1);
         assert!(plan.blocked[0].blocked.is_some());
+    }
+}
+
+/// Windows：假缓存目录走完整链路（扫描 → 计划 → 逐项执行），用改名代替真实回收站。
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::scan::{caches_with_roots, Roots};
+    use std::fs;
+
+    fn fixture() -> (tempfile::TempDir, std::path::PathBuf, Roots) {
+        let temp = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(temp.path()).unwrap();
+        let local = home.join("AppData/Local");
+        for relative in [
+            r"AppData\Local\npm-cache\_cacache",
+            r"AppData\Roaming\Code\Cache",
+            "Documents",
+        ] {
+            fs::create_dir_all(home.join(relative)).unwrap();
+        }
+        fs::write(home.join(r"AppData\Local\npm-cache\_cacache\index"), b"npm").unwrap();
+        fs::write(home.join(r"AppData\Roaming\Code\Cache\data"), b"code").unwrap();
+        let roots = Roots::for_test(&home, Some(&local), None);
+        (temp, home, roots)
+    }
+
+    #[test]
+    fn plan_and_execute_move_only_scanned_caches_and_report_each_item() {
+        let (_temp, home, roots) = fixture();
+        let report = caches_with_roots(&roots, &AtomicBool::new(false), "");
+        let npm = home.join(r"AppData\Local\npm-cache\_cacache");
+        let code = home.join(r"AppData\Roaming\Code\Cache");
+        let documents = home.join("Documents");
+        let paths = [&npm, &code, &documents]
+            .map(|path| path.to_str().unwrap().to_owned())
+            .to_vec();
+
+        let plan = plan_with_custom(
+            &home,
+            &report.rows,
+            &paths,
+            "",
+            &[],
+            &AtomicBool::new(false),
+        );
+        assert_eq!(plan.items.len(), 2, "两个缓存目录可清理");
+        assert_eq!(plan.blocked.len(), 1, "不在扫描结果里的文档目录被阻止");
+
+        let bucket = home.join(".recycle-test");
+        fs::create_dir_all(&bucket).unwrap();
+        let mut rows = report.rows;
+        let mut moved = Vec::new();
+        let result = execute_with_custom(
+            &roots,
+            &mut rows,
+            &paths,
+            "",
+            &[],
+            |path| {
+                let name = Path::new(path)
+                    .file_name()
+                    .map(|name| name.to_owned())
+                    .unwrap_or_default();
+                fs::rename(path, bucket.join(name)).map_err(|error| error.to_string())?;
+                moved.push(path.to_owned());
+                Ok(())
+            },
+            |_, _, _| {},
+        );
+        assert_eq!(result.moved.len(), 2);
+        assert_eq!(result.skipped.len(), 1);
+        assert!(!npm.exists() && !code.exists(), "已移入回收目录");
+        assert!(documents.exists(), "文档目录没有被处理");
+        assert!(fs::read(bucket.join("_cacache").join("index")).is_ok());
+    }
+
+    #[test]
+    fn running_application_blocks_cleanup_even_if_planned_earlier() {
+        let (_temp, home, roots) = fixture();
+        let report = caches_with_roots(&roots, &AtomicBool::new(false), "");
+        let code = home
+            .join(r"AppData\Roaming\Code\Cache")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let mut rows = report.rows;
+        let result = execute_with_custom(
+            &Roots::resolve(&home),
+            &mut rows,
+            std::slice::from_ref(&code),
+            "code.exe",
+            &[],
+            |_| panic!("运行中的应用缓存不应被移动"),
+            |_, _, _| {},
+        );
+        assert!(result.moved.is_empty());
+        assert_eq!(result.skipped.len(), 1);
+        assert!(result.skipped[0].reason.contains("仍在运行"));
+    }
+
+    #[test]
+    fn protected_custom_directory_is_blocked_with_reason() {
+        let (_temp, home, _roots) = fixture();
+        let documents = home.join("Documents").to_str().unwrap().to_owned();
+        let plan = plan_with_custom(
+            &home,
+            &[],
+            std::slice::from_ref(&documents),
+            "",
+            std::slice::from_ref(&documents),
+            &AtomicBool::new(false),
+        );
+        assert!(plan.items.is_empty());
+        assert_eq!(plan.blocked.len(), 1);
+        assert!(plan.blocked[0]
+            .blocked
+            .as_ref()
+            .is_some_and(|reason| reason.contains("受保护")));
     }
 }
