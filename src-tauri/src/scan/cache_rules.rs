@@ -2,6 +2,8 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 /// 规则目标所在的根目录。macOS 只用主目录，Windows 另有本地/漫游应用数据与临时目录。
+/// 只在 Windows 构造的变体在 macOS 上会被 dead_code 判死，这里按平台放行。
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Root {
