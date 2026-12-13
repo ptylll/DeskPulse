@@ -82,6 +82,42 @@ export interface LargeFileList {
 
 export interface TypeShare { category: string; bytes: number; share: number }
 
+/** 构建产物盘点的单条结果。只读，不进入清理。 */
+export interface BuildArtifact {
+  project: string;
+  name: string;
+  kind: string;
+  kind_label: string;
+  path: string;
+  size: number;
+  /** 无法读取的条目数；大于 0 时大小按「约」显示。 */
+  skipped: number;
+  /** 产物内文件的最后修改时间（Unix 毫秒）。 */
+  last_active: number | null;
+  /** 最近 10 分钟有写入，可能正在使用。 */
+  in_use: boolean;
+  /** 判定依据，例如「package.json · Node」。 */
+  evidence: string;
+}
+
+export interface ArtifactReport {
+  root: string;
+  items: BuildArtifact[];
+  total: number;
+  skipped: number;
+  /** 同名但无法确认归属的产物目录数。 */
+  unresolved: number;
+  truncated: boolean;
+  cancelled: boolean;
+  elapsed_ms: number;
+}
+
+export interface ArtifactProgress {
+  directories: number;
+  files: number;
+  current: string;
+}
+
 export interface ScanOptions {
   thresholds: number[];
   default_threshold: number;

@@ -14,13 +14,14 @@ import { readTheme, syncNativeTheme } from '../shared/theme';
 import { errorText, invoke, listen, type UnlistenFn } from '../shared/tauri';
 import { hasUpdate, startUpdateWatch, updateVersion } from '../shared/updates';
 import { buildTreemap, cacheBlockReason, completenessNote, incomplete, totalOf,
-  type BatchCleanupResult, type CacheApp, type CleanupOutcome, type CleanupPlan, type CleanupProgress,
-  type Entry, type LargeFile, type LargeFileList, type PlanItem, type ScanFinished, type ScanOptions,
-  type ScanProgress, type ScanReport, type ScanView, type TypeShare } from './storage';
+  type ArtifactProgress, type ArtifactReport, type BatchCleanupResult, type CacheApp, type CleanupOutcome,
+  type CleanupPlan, type CleanupProgress, type Entry, type LargeFile, type LargeFileList, type PlanItem,
+  type ScanFinished, type ScanOptions, type ScanProgress, type ScanReport, type ScanView, type TypeShare }
+  from './storage';
 
 type Page = 'disk' | 'caches' | 'dashboard' | 'transfer';
-/** 磁盘页的三种视图：面积图、大文件、类型构成。 */
-type View = 'map' | 'large' | 'types';
+/** 磁盘页的四种视图：面积图、大文件、类型构成、构建产物（只读）。 */
+type View = 'map' | 'large' | 'types' | 'artifacts';
 
 const page = ref<Page>('disk');
 const cancelling = ref(false);
@@ -44,6 +45,11 @@ const viewsBusy = ref(false);
 const largeConfirm = ref<HTMLDialogElement>();
 /** 清理会话类型，决定呼吸圆点归属哪个导航项。 */
 const cleanupKind = ref<'caches' | 'large' | null>(null);
+/** 构建产物盘点：独立只读会话，与磁盘、缓存扫描互不影响。 */
+const artifactReport = ref<ArtifactReport>();
+const artifactBusy = ref(false);
+const artifactProgress = ref<ArtifactProgress>();
+const artifactError = ref('');
 
 const cached = computed(() => page.value === 'caches');
 const diskVisible = computed(() => page.value === 'disk' || page.value === 'caches');
@@ -86,6 +92,9 @@ function newPageState(): PageState {
 }
 const diskState = ref<PageState>(newPageState());
 const cachesState = ref<PageState>(newPageState());
+/** 盘点结果涉及的项目数量。 */
+const artifactProjects = computed(() => new Set(artifactReport.value?.items.map(item => item.project) ?? []).size);
+
 /** 当前页的显示状态槽：渲染与页面内交互只读这个槽。 */
 const slot = computed(() => cached.value ? cachesState.value : diskState.value);
 /** 按任务类型取目标槽：后台任务写入结果时不受当前停留页面影响。 */
@@ -300,20 +309,22 @@ function applyCleanupFinished(payload: CleanupOutcome): void {
  */
 async function subscribeScan(): Promise<boolean> {
   try {
-    const [progress, finished, cleanupProgress, cleanupFinished] = await Promise.all([
+    const [progress, finished, cleanupProgress, cleanupFinished, artifactProgressListener] = await Promise.all([
       listen<ScanProgress>('scan-progress', applyProgress),
       listen<ScanFinished>('scan-finished', applyFinished),
       listen<CleanupProgress>('cleanup-progress', applyCleanupProgress),
       listen<CleanupOutcome>('cleanup-finished', applyCleanupFinished),
+      listen<ArtifactProgress>('artifact-progress', applyArtifactProgress),
     ]);
     if (unmounted) {
       progress();
       finished();
       cleanupProgress();
       cleanupFinished();
+      artifactProgressListener();
       return false;
     }
-    unlisteners.push(progress, finished, cleanupProgress, cleanupFinished);
+    unlisteners.push(progress, finished, cleanupProgress, cleanupFinished, artifactProgressListener);
     const running = await reconcileScan();
     try {
       const snapshot = await invoke<CleanupProgress | null>('cleanup_progress');
@@ -403,6 +414,42 @@ async function switchView(mode: View): Promise<void> {
   selected.value = -1;
   if (mode === 'large' && !largeFiles.value) await loadLargeFiles();
   else if (mode === 'types' && !typeShares.value.length) await loadTypes();
+}
+
+/** 只读盘点构建产物：不写文件、不进入清理计划。 */
+async function scanArtifacts(): Promise<void> {
+  if (artifactBusy.value) return;
+  artifactBusy.value = true;
+  artifactError.value = '';
+  artifactProgress.value = undefined;
+  try {
+    artifactReport.value = await invoke<ArtifactReport>('scan_artifacts', { path: location.value });
+  } catch (reason) {
+    artifactError.value = errorText(reason);
+  } finally {
+    artifactBusy.value = false;
+    artifactProgress.value = undefined;
+  }
+}
+
+async function cancelArtifacts(): Promise<void> {
+  try { await invoke('cancel_artifacts'); } catch { /* 取消失败时保持原状态 */ }
+}
+
+function applyArtifactProgress(payload: ArtifactProgress): void {
+  if (!artifactBusy.value) return;
+  artifactProgress.value = payload;
+}
+
+/** 最后活动时间转成「N 天前」这样的相对描述；未知时明确写未知。 */
+function artifactAge(at: number | null): string {
+  if (!at) return '未知';
+  const diff = Math.max(0, Date.now() - at);
+  const day = 86400000;
+  if (diff >= day) return Math.floor(diff / day) + ' 天前';
+  if (diff >= 3600000) return Math.floor(diff / 3600000) + ' 小时前';
+  if (diff >= 60000) return Math.floor(diff / 60000) + ' 分钟前';
+  return '刚刚';
 }
 
 async function changeThreshold(value: number): Promise<void> {
@@ -820,11 +867,13 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
   <main v-show="diskVisible" id="disk-main">
     <aside aria-label="目录列表">
       <div class="summary">
-        <span>{{ cached ? '应用缓存' : (view === 'map' ? '当前目录' : '视图') }}</span>
-        <strong id="total">{{ rows.length ? size(total, 2) : '—' }}</strong>
-        <span id="count">{{ rows.length ? rows.length + ' 项 · 逻辑大小' : '逻辑大小' }}</span>
+        <span>{{ cached ? '应用缓存' : (view === 'artifacts' ? '构建产物' : (view === 'map' ? '当前目录' : '视图')) }}</span>
+        <strong id="total">{{ view === 'artifacts' ? (artifactReport ? size(artifactReport.total, 2) : '—') : (rows.length ? size(total, 2) : '—') }}</strong>
+        <span id="count">{{ view === 'artifacts'
+          ? (artifactReport ? artifactReport.items.length + ' 个产物' : (artifactBusy ? '正在盘点…' : '只读盘点'))
+          : (rows.length ? rows.length + ' 项 · 逻辑大小' : '逻辑大小') }}</span>
       </div>
-      <div id="entries" ref="entries" class="entries">
+      <div v-show="view !== 'artifacts'" id="entries" ref="entries" class="entries">
         <button v-for="{ row, index } in displayed" :key="row.path" class="entry" :data-row="index"
           :aria-pressed="selected === index" :title="row.path" @click="select(index)"
           @dblclick="enter(index)" @keydown.enter.prevent="enter(index)">
@@ -833,6 +882,9 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
             size(row.bytes, 2) + (row.skipped ? ' · 跳过 ' + row.skipped + ' 项' : '') }}</small>
         </button>
       </div>
+      <p v-if="view === 'artifacts'" class="panel-note aside-note">
+        按项目标记识别，只统计 Node、Rust、Go 等常见项目下的固定产物目录；不会删除任何文件。
+      </p>
       <div v-show="cached" id="entry-pages" class="entry-pages" aria-label="缓存列表分页">
         <button id="previous-page" :disabled="diskBusy || cachePage === 0" aria-label="上一页" @click="changePage(-1)">‹</button>
         <span id="entry-page" aria-live="polite">{{ rows.length ? (cachePage + 1) + ' / ' + pageCount : '—' }}</span>
@@ -847,6 +899,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
           <button type="button" :aria-pressed="view === 'map'" :disabled="diskBusy" @click="switchView('map')">面积图</button>
           <button type="button" :aria-pressed="view === 'large'" :disabled="diskBusy" @click="switchView('large')">大文件</button>
           <button type="button" :aria-pressed="view === 'types'" :disabled="diskBusy" @click="switchView('types')">类型构成</button>
+          <button type="button" :aria-pressed="view === 'artifacts'" :disabled="diskBusy" @click="switchView('artifacts')">构建产物</button>
         </div>
         <select v-if="!cached && view === 'large' && options.thresholds.length" id="large-threshold"
           :value="threshold" :disabled="viewsBusy" aria-label="大文件阈值" @change="changeThreshold(Number(($event.target as HTMLSelectElement).value))">
@@ -899,6 +952,42 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
             </div>
           </li>
         </ul>
+        <div v-else-if="!cached && view === 'artifacts'" class="artifact-panel">
+          <div class="large-toolbar">
+            <button type="button" :disabled="artifactBusy" @click="scanArtifacts">
+              {{ artifactReport ? '重新盘点' : '开始盘点' }}
+            </button>
+            <span v-if="artifactBusy" class="large-count" role="status">
+              已检查 {{ artifactProgress?.directories ?? 0 }} 个目录<template v-if="artifactProgress?.current"> · {{ artifactProgress.current }}</template>
+            </span>
+            <span v-else-if="artifactReport" class="large-count">
+              {{ artifactProjects }} 个项目 · {{ artifactReport.items.length }} 个产物 · {{ size(artifactReport.total, 2) }}
+            </span>
+            <button v-if="artifactBusy" type="button" @click="cancelArtifacts">取消</button>
+          </div>
+          <ul v-if="artifactReport?.items.length" class="panel-list artifact-list">
+            <li v-for="item in artifactReport.items" :key="item.path">
+              <div class="panel-row static artifact-row">
+                <span class="artifact-main">
+                  <strong>{{ item.name }} · {{ item.kind }}（{{ item.kind_label }}）</strong>
+                  <small :title="item.path">{{ item.project }}</small>
+                </span>
+                <small class="artifact-evidence">{{ item.evidence }}</small>
+                <small class="artifact-age">最后活动 {{ artifactAge(item.last_active) }}<template v-if="item.skipped"> · 跳过 {{ item.skipped }} 项</template><template v-if="item.in_use"> · 可能正在使用</template></small>
+                <strong>{{ item.skipped ? '约 ' : '' }}{{ size(item.size, 2) }}</strong>
+                <button type="button" class="large-reveal" :title="'在' + fileManagerName + '中显示'" @click="command('reveal', { path: item.path })">显示</button>
+              </div>
+            </li>
+          </ul>
+          <p v-else-if="!artifactBusy && !artifactError" class="panel-note">
+            还没有盘点结果。构建产物只读盘点，不会删除任何文件。
+          </p>
+          <p v-if="artifactReport?.cancelled" class="panel-note">盘点已取消，下面是已完成的部分。</p>
+          <p v-if="artifactReport?.skipped" class="panel-note">有 {{ artifactReport.skipped }} 个条目无法读取，相关大小按「约」显示。</p>
+          <p v-if="artifactReport?.truncated" class="panel-note">达到遍历上限，结果可能不完整；可以缩小范围到具体项目目录再盘点。</p>
+          <p v-if="artifactReport?.unresolved" class="panel-note">另有 {{ artifactReport.unresolved }} 个同名目录没有项目标记，无法确认归属，未计入。</p>
+          <p v-if="artifactError" class="panel-note cleanup-error" role="alert">{{ artifactError }}</p>
+        </div>
         <template v-else>
           <p v-if="!rows.length && !(scanning && scanMatchesPage)" class="empty">{{ emptyText }}</p>
           <button v-for="({ item, x, y, width, height }, index) in tiles" :key="item.title + item.index"

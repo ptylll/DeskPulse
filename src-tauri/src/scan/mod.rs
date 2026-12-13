@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+pub mod artifacts;
 pub mod cache_rules;
 pub mod cleanup;
 pub mod guard;

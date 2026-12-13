@@ -145,10 +145,18 @@ struct CleanupOutcome {
     message: Option<String>,
 }
 
+/// 构建产物盘点：只读，与磁盘、缓存扫描互不影响。
+#[derive(Default)]
+struct ArtifactState {
+    active: bool,
+}
+
 #[derive(Clone, Default)]
 struct AppState {
     session: Arc<Mutex<Session>>,
     cleanup: Arc<Mutex<Option<CleanupSession>>>,
+    artifacts: Arc<Mutex<ArtifactState>>,
+    artifact_cancelled: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     /// 清理会话令牌的单调来源：会话对象本身用完即清，令牌不能跟着归零。
     cleanup_seq: Arc<AtomicU64>,
@@ -582,6 +590,52 @@ async fn scan_related_caches(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// 只读盘点构建产物：识别项目根，测量固定产物目录的大小与最后活动时间。
+#[tauri::command]
+async fn scan_artifacts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<scan::artifacts::ArtifactReport, String> {
+    let root = match path {
+        Some(path) if Path::new(&path).is_absolute() => PathBuf::from(path),
+        Some(_) => return Err("请选择绝对路径".into()),
+        None => home(&app)?,
+    };
+    let state = state.inner().clone();
+    {
+        let mut artifacts = state.artifacts.lock().map_err(|error| error.to_string())?;
+        if artifacts.active {
+            return Err("构建产物盘点正在进行，请稍候".into());
+        }
+        artifacts.active = true;
+    }
+    state.artifact_cancelled.store(false, Ordering::Relaxed);
+    let cancelled = state.artifact_cancelled.clone();
+    let progress_app = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let mut emitted = Instant::now();
+        let mut sink = move |payload: scan::artifacts::Progress| {
+            if emitted.elapsed() < std::time::Duration::from_millis(200) {
+                return;
+            }
+            emitted = Instant::now();
+            let _ = progress_app.emit("artifact-progress", payload);
+        };
+        scan::artifacts::scan(&root, &cancelled, &mut sink)
+    })
+    .await;
+    if let Ok(mut artifacts) = state.artifacts.lock() {
+        artifacts.active = false;
+    }
+    outcome.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn cancel_artifacts(state: State<'_, AppState>) {
+    state.artifact_cancelled.store(true, Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -1272,6 +1326,8 @@ macro_rules! handler {
             scan_type_breakdown,
             scan_options,
             scan_related_caches,
+            scan_artifacts,
+            cancel_artifacts,
             cancel_scan,
             reveal,
             trash_cache,

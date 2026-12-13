@@ -161,3 +161,19 @@ nav button[data-scanning]::before {
 .large-reveal { flex: none; min-height: var(--control-h-xs); padding: 0 var(--control-pad-x-xs); font-size: var(--text-xs); }
 .confirm-list { max-height: 40vh; overflow: auto; margin: 8px 0; padding-left: 20px; font-size: var(--text-sm); }
 .confirm-list li { padding: 2px 0; word-break: break-all; }
+
+/* 构建产物盘点：只读列表，工具栏与按钮沿用大文件的样式。 */
+.artifact-panel { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.artifact-panel .large-toolbar { flex: none; }
+.artifact-panel .large-count { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-panel .panel-list { position: static; flex: 1 1 auto; min-height: 0; }
+.artifact-panel .panel-note { flex: none; border-top: 1px solid var(--line); }
+.artifact-row { cursor: default; }
+.artifact-row:hover { background: transparent; }
+/* 项目名与项目路径分两行，判定依据单独一列，避免项目路径被截掉。 */
+.artifact-main { display: flex; flex-direction: column; gap: 2px; flex: 1 1 34%; min-width: 0; font-weight: 400; }
+.artifact-main strong { font-size: var(--text-sm); font-weight: 600; }
+.artifact-main small { color: var(--muted); font-size: var(--text-xs); }
+.artifact-evidence { flex: 0 0 auto; max-width: 22%; }
+.artifact-age { flex: 0 0 auto; max-width: 26%; }
+.aside-note { margin-top: auto; }

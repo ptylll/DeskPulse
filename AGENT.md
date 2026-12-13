@@ -2,7 +2,7 @@
 
 桌面脉搏（DeskPulse）是一款 macOS 和 Windows 桌面应用。界面使用 Vue 3 和 TypeScript，Tauri 2 负责连接前端与 Rust 后端，Objective-C 桥接代码负责调用 macOS 原生 API。
 
-系统设计、进程与窗口边界、平台契约和迁移计划见 [架构设计](docs/ARCHITECTURE.md)。新增设备互传的方案见 [互传架构](docs/DEVICE-HUB-ARCHITECTURE.md)。截图快捷键与延时截图设置见 [截图设置](docs/CAPTURE-SETTINGS.md)，Windows 截图链路见 [Windows 能力](docs/WINDOWS-PARITY.md)，托盘菜单入口见 [托盘菜单](docs/TRAY-MENU.md)，更新红点与一键更新见 [更新提示](docs/UPDATE-BADGE.md)，标题栏配色见 [窗口标题栏](docs/WINDOW-CHROME.md)，Windows 应用清理见 [Windows 应用清理](docs/WINDOWS-CLEANUP.md)。
+系统设计、进程与窗口边界、平台契约和迁移计划见 [架构设计](docs/ARCHITECTURE.md)。新增设备互传的方案见 [互传架构](docs/DEVICE-HUB-ARCHITECTURE.md)。截图快捷键与延时截图设置见 [截图设置](docs/CAPTURE-SETTINGS.md)，Windows 截图链路见 [Windows 能力](docs/WINDOWS-PARITY.md)，托盘菜单入口见 [托盘菜单](docs/TRAY-MENU.md)，更新红点与一键更新见 [更新提示](docs/UPDATE-BADGE.md)，标题栏配色见 [窗口标题栏](docs/WINDOW-CHROME.md)，Windows 应用清理见 [Windows 应用清理](docs/WINDOWS-CLEANUP.md)，清理结果的统计口径见 [清理结果的空间语义](docs/CLEANUP-RESULT.md)，构建产物盘点见 [构建产物盘点](docs/BUILD-ARTIFACTS.md)。
 
 ## 常用命令
 
