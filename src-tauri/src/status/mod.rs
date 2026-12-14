@@ -472,6 +472,7 @@ fn build_menu(
         true,
         None::<&str>,
     )?;
+    let trends = MenuItem::with_id(app, "trends", "应用趋势…", true, None::<&str>)?;
     let theme = MenuItem::with_id(app, "theme", "主题…", true, None::<&str>)?;
     let capture_settings =
         MenuItem::with_id(app, "capture-settings", "截图设置…", true, None::<&str>)?;
@@ -485,6 +486,7 @@ fn build_menu(
             &quick,
             &delayed,
             &capture_settings,
+            &trends,
             &quit,
         ],
     )?;
@@ -522,11 +524,17 @@ pub fn set_update_available(app: AppHandle, available: bool) -> Result<(), Strin
 }
 
 /// 托盘右键菜单是这些面板的统一入口：先拉起主窗口，再通知它打开对应对话框。
-fn open_main_panel(app: &AppHandle, event: &str) {
+/// 打开主窗口并切到指定面板。托盘菜单与通知点击共用同一个入口。
+pub fn open_main_panel(app: &AppHandle, event: &str) {
     let _ = open_main(app.clone());
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.eval(format!("window.dispatchEvent(new Event('{event}'))"));
     }
+}
+
+/// 点系统通知后回到应用趋势页：先唤起主窗口，再派发同一个事件。
+pub fn open_trends(app: &AppHandle) {
+    open_main_panel(app, "disklens-open-trends");
 }
 
 pub fn setup(app: &AppHandle, delay_seconds: u64) -> tauri::Result<()> {
@@ -554,6 +562,7 @@ pub fn setup(app: &AppHandle, delay_seconds: u64) -> tauri::Result<()> {
             "update" => open_main_panel(app, "disklens-open-update"),
             "theme" => open_main_panel(app, "disklens-open-theme"),
             "capture-settings" => open_main_panel(app, "disklens-open-settings"),
+            "trends" => open_main_panel(app, "disklens-open-trends"),
             "quit" => app.exit(0),
             _ => {}
         })

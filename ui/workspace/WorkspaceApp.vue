@@ -760,6 +760,7 @@ const captureError = ref('');
 
 const openDashboard = () => switchPage('dashboard');
 const openSettings = () => void settingsDialog.value?.open();
+const openTrends = () => switchPage('trends');
 const openTheme = () => void themeDialog.value?.open();
 const openUpdate = () => void updateDialog.value?.open(true);
 
@@ -796,6 +797,8 @@ onMounted(() => {
   }).catch(() => {});
   window.addEventListener('disklens-open-status', openDashboard);
   window.addEventListener('disklens-open-settings', openSettings);
+  // 托盘「应用趋势…」与点通知都派发这个事件。
+  window.addEventListener('disklens-open-trends', openTrends);
   window.addEventListener('disklens-open-theme', openTheme);
   window.addEventListener('disklens-open-update', openUpdate);
   window.addEventListener('keydown', openSettingsByKeyboard);
@@ -822,6 +825,7 @@ onBeforeUnmount(() => {
   unlisteners.splice(0).forEach(unlisten => unlisten());
   window.removeEventListener('disklens-open-status', openDashboard);
   window.removeEventListener('disklens-open-settings', openSettings);
+  window.removeEventListener('disklens-open-trends', openTrends);
   window.removeEventListener('disklens-open-theme', openTheme);
   window.removeEventListener('disklens-open-update', openUpdate);
   window.removeEventListener('keydown', openSettingsByKeyboard);

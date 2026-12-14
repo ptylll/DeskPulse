@@ -49,6 +49,7 @@ Windows 没有下拉的更新、主题和截图入口（更新走标题栏标识
 区域截图
 延时截图 · N 秒
 截图设置…
+应用趋势…
 退出 桌面脉搏
 ```
 
@@ -63,6 +64,7 @@ Windows 没有下拉的更新、主题和截图入口（更新走标题栏标识
 | 区域截图 | 直接进入区域选区（不延时） |
 | 延时截图 · N 秒 | 直接进入区域选区，先等待设置里的秒数 |
 | 截图设置… | 拉起主窗口并派发 `disklens-open-settings`，主窗口打开设置面板 |
+| 应用趋势… | 拉起主窗口并派发 `disklens-open-trends`，主窗口切到应用趋势页 |
 | 退出 桌面脉搏 | 退出应用 |
 
 菜单由 `status::build_menu(app, seconds, update_available)` 统一构造，两端一致；延时秒数变化时 `refresh_capture_menu`、更新状态变化时 `set_update_available` 都会重建菜单，标题跟着变。检测到新版本后该行变为「更新 · 有新版本…」，托盘提示变为「桌面脉搏 · 有新版本」。
@@ -70,7 +72,7 @@ Windows 没有下拉的更新、主题和截图入口（更新走标题栏标识
 ## 3. 实现要点
 
 - `UpdateDialog.vue` 不再渲染「更新」按钮，改为 `defineExpose({ open })`；启动时的自动检查逻辑保留。
-- 三个对话框都由主窗口渲染，菜单项只派发事件（`disklens-open-update` / `-theme` / `-settings`），`WorkspaceApp.vue` 监听后调用对应组件的 `open()`。窗口关闭只是隐藏，事件一定有人接收。
+- 三个对话框都由主窗口渲染，菜单项只派发事件（`disklens-open-update` / `-theme` / `-settings` / `-trends`），`WorkspaceApp.vue` 监听后调用对应组件的 `open()` 或 `switchPage('trends')`。系统通知被点击时也走 `disklens-open-trends` 这一个事件。窗口关闭只是隐藏，事件一定有人接收。
 - `SettingsMenu.vue` 负责下拉菜单和键盘交互。`WorkspaceApp.vue` 在 macOS 显示该菜单，复用现有对话框、更新状态和 `start_capture_overlay` 命令。截图等菜单收起后的画面绘制后再请求原生抓屏。
 - `capture_features` 决定工作台按钮的可用性。快捷键提示显示在工作台和菜单栏弹窗内。
 

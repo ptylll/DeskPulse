@@ -1548,6 +1548,18 @@ fn main() {
             app.manage(settings::SettingsState::new(settings.clone()));
             status::setup(app.handle(), settings.delay.seconds)?;
             capture::setup(app.handle(), &settings);
+            // 点通知回到应用趋势页。注册了 Rust 侧动作处理后，插件才会要求系统回报点击。
+            {
+                use tauri_plugin_notification::NotificationExt;
+                let handle = app.handle().clone();
+                if let Err(error) = app.notification().on_action(move |performed| {
+                    if matches!(performed.action_id(), "tap" | "default") {
+                        status::open_trends(&handle);
+                    }
+                }) {
+                    log::warn!("无法注册通知点击处理：{error}");
+                }
+            }
             // 应用趋势一天一条快照。启动 45 秒后若今天还没有记录，后台静默测一次；
             // 失败只记日志，不打扰用户，也不再安排定时器。
             {
