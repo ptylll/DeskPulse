@@ -2,8 +2,8 @@
 import { onBeforeUnmount, ref } from 'vue';
 import {
   defaultShortcut, delayRange, isModifierKey, isSupportedCode, keyLabel, modifierHint, readCaptureSettings,
-  saveDelay, saveOutput, saveShortcut, shortcutLabel, type CaptureSettings, type OutputSetting,
-  type ShortcutSetting,
+  saveDelay, saveOutput, saveShortcut, saveTrends, shortcutLabel, trendRange, trendWindows,
+  type CaptureSettings, type OutputSetting, type ShortcutSetting, type TrendsSetting,
 } from '../shared/capture-settings';
 import { errorText, invoke } from '../shared/tauri';
 import { isMac } from '../shared/platform';
@@ -16,7 +16,9 @@ const settings = ref<CaptureSettings>({
   shortcut: { ...defaultShortcut },
   delay: { enabled: false, seconds: 3 },
   output: { directory: '', template: 'DeskPulse-{date}-{time}', auto_copy: false, auto_save: false },
+  trends: { alert: true, notify: false, threshold_gb: 5, window_days: 7 },
 });
+const threshold = ref(settings.value.trends.threshold_gb);
 const template = ref(settings.value.output.template);
 const autostart = ref(false);
 const autostartBusy = ref(false);
@@ -27,6 +29,7 @@ const message = ref('');
 
 function sync(next: CaptureSettings): void {
   settings.value = next;
+  threshold.value = next.trends.threshold_gb;
   delaySeconds.value = next.delay.seconds;
   template.value = next.output.template;
 }
@@ -197,6 +200,43 @@ function toggleAutoCopy(event: Event): void {
     checked ? '保存后会自动复制到剪贴板' : '保存后不再自动复制');
 }
 
+async function saveTrendSettings(next: TrendsSetting, message: string): Promise<void> {
+  busy.value = true;
+  try {
+    sync(await saveTrends(next));
+    announce(message);
+  } catch (reason) {
+    announce(errorText(reason));
+  } finally {
+    busy.value = false;
+  }
+}
+
+function toggleTrendAlert(event: Event): void {
+  const checked = (event.target as HTMLInputElement).checked;
+  void saveTrendSettings({ ...settings.value.trends, alert: checked },
+    checked ? '会在应用趋势页标记超过阈值的应用' : '不再标记异常增长');
+}
+
+function toggleTrendNotify(event: Event): void {
+  const checked = (event.target as HTMLInputElement).checked;
+  void saveTrendSettings({ ...settings.value.trends, notify: checked },
+    checked ? '异常增长时会发一次系统通知' : '不再发系统通知');
+}
+
+function changeTrendWindow(event: Event): void {
+  const days = Number((event.target as HTMLSelectElement).value) === 30 ? 30 : 7;
+  void saveTrendSettings({ ...settings.value.trends, window_days: days }, '比较窗口已设为 ' + days + ' 天');
+}
+
+function applyThreshold(): void {
+  const raw = Number(threshold.value);
+  const gb = Math.min(trendRange.max, Math.max(trendRange.min,
+    Number.isFinite(raw) ? Math.round(raw) : settings.value.trends.threshold_gb));
+  threshold.value = gb;
+  void saveTrendSettings({ ...settings.value.trends, threshold_gb: gb }, '阈值已设为 ' + gb + ' GB');
+}
+
 async function toggleAutostart(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const wanted = input.checked;
@@ -281,6 +321,31 @@ defineExpose({ open });
           <label><input id="output-auto-copy" type="checkbox" :checked="settings.output.auto_copy" :disabled="busy" @change="toggleAutoCopy"> 保存后复制到剪贴板</label>
         </div>
         <p class="setting-hint">模板支持 {date} 与 {time}，同名文件会自动追加 -2、-3，不会覆盖。</p>
+      </section>
+      <section class="setting-section">
+        <h3 id="trends-label">应用趋势提醒</h3>
+        <div class="delay-row">
+          <label><input id="trends-alert" type="checkbox" :checked="settings.trends.alert" :disabled="busy"
+            @change="toggleTrendAlert"> 标记增长过快的应用</label>
+          <label>窗口
+            <select id="trends-window" :value="settings.trends.window_days" :disabled="busy" @change="changeTrendWindow">
+              <option v-for="days in trendWindows" :key="days" :value="days">{{ days }} 天</option>
+            </select>
+          </label>
+          <label>阈值
+            <input id="trends-threshold" v-model.number="threshold" type="number" :min="trendRange.min"
+              :max="trendRange.max" step="1" :disabled="busy || !settings.trends.alert" @change="applyThreshold">
+            GB
+          </label>
+        </div>
+        <div class="delay-row">
+          <label><input id="trends-notify" type="checkbox" :checked="settings.trends.notify"
+            :disabled="busy || !settings.trends.alert" @change="toggleTrendNotify"> 同时发系统通知（每天最多一次）</label>
+        </div>
+        <p class="setting-hint">
+          按应用数据目录统计占用，涨过阈值才提醒；减少不提醒，没有可比基准的新应用也不提醒。
+          Windows 开发版通知的标题会显示为 PowerShell，安装版正常。
+        </p>
       </section>
       <section class="setting-section">
         <h3 id="general-label">通用</h3>

@@ -2,7 +2,7 @@
 
 桌面脉搏（DeskPulse）是一款 macOS 和 Windows 桌面应用。界面使用 Vue 3 和 TypeScript，Tauri 2 负责连接前端与 Rust 后端，Objective-C 桥接代码负责调用 macOS 原生 API。
 
-系统设计、进程与窗口边界、平台契约和迁移计划见 [架构设计](docs/ARCHITECTURE.md)。新增设备互传的方案见 [互传架构](docs/DEVICE-HUB-ARCHITECTURE.md)。截图快捷键与延时截图设置见 [截图设置](docs/CAPTURE-SETTINGS.md)，Windows 截图链路见 [Windows 能力](docs/WINDOWS-PARITY.md)，托盘菜单入口见 [托盘菜单](docs/TRAY-MENU.md)，更新红点与一键更新见 [更新提示](docs/UPDATE-BADGE.md)，标题栏配色见 [窗口标题栏](docs/WINDOW-CHROME.md)，可切换的科技感配色与材质 token 见 [主题配色](docs/THEME-PALETTES.md)，按天记录的应用占用与增量口径见 [应用趋势](docs/APP-TRENDS.md)，Windows 应用清理见 [Windows 应用清理](docs/WINDOWS-CLEANUP.md)，清理结果的统计口径见 [清理结果的空间语义](docs/CLEANUP-RESULT.md)，构建产物盘点见 [构建产物盘点](docs/BUILD-ARTIFACTS.md)。
+系统设计、进程与窗口边界、平台契约和迁移计划见 [架构设计](docs/ARCHITECTURE.md)。新增设备互传的方案见 [互传架构](docs/DEVICE-HUB-ARCHITECTURE.md)。截图快捷键与延时截图设置见 [截图设置](docs/CAPTURE-SETTINGS.md)，Windows 截图链路见 [Windows 能力](docs/WINDOWS-PARITY.md)，托盘菜单入口见 [托盘菜单](docs/TRAY-MENU.md)，更新红点与一键更新见 [更新提示](docs/UPDATE-BADGE.md)，标题栏配色见 [窗口标题栏](docs/WINDOW-CHROME.md)，可切换的科技感配色与材质 token 见 [主题配色](docs/THEME-PALETTES.md)，按天记录的应用占用与增量口径见 [应用趋势](docs/APP-TRENDS.md)，异常增长阈值与提醒见 [趋势提醒](docs/TREND-ALERTS.md)，Windows 应用清理见 [Windows 应用清理](docs/WINDOWS-CLEANUP.md)，清理结果的统计口径见 [清理结果的空间语义](docs/CLEANUP-RESULT.md)，构建产物盘点见 [构建产物盘点](docs/BUILD-ARTIFACTS.md)。
 
 ## 常用命令
 
@@ -45,6 +45,7 @@ Windows 构建提供磁盘分析、系统状态、天气、互传、应用清理
 | 缓存规则、清理守卫与 Windows 目录身份 | `src-tauri/src/scan/cache_rules/`、`src-tauri/src/scan/cleanup.rs`、`src-tauri/src/scan/guard.rs`、`src-tauri/src/scan/win.rs` |
 | 主窗口状态面板和共享状态卡片 | `ui/workspace/DashboardPage.vue`、`ui/shared/StatusCards.vue`、`ui/shared/useStatus.ts`、`src-tauri/src/status/mod.rs` |
 | 应用趋势页、按天快照与增量口径 | `ui/workspace/TrendsPage.vue`、`src-tauri/src/trends.rs` |
+| 趋势提醒阈值、系统通知与去重 | `ui/workspace/SettingsDialog.vue`、`src-tauri/src/settings.rs`、`tauri-plugin-notification` |
 | 应用图标、原生托盘和页面标识 | `src-tauri/icons/`、`ui/shared/brand.ts`、`ui/shared/assets/` |
 | 互传 Tab、版本化状态和后台进程 | `ui/workspace/transfer/`、`ui/shared/device-hub/`、`src-tauri/src/device_hub/`、`crates/device-hub-*/` |
 | 主题偏好和配色 | `ui/shared/theme.ts`、`ui/shared/style.css`、`ui/workspace/WorkspaceApp.vue`、`set_app_theme` |

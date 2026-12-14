@@ -861,12 +861,85 @@ fn cleanup_history(app: AppHandle) -> Result<Vec<store::CleanupRecord>, String> 
     Ok(store::load_history(&data_dir(&app)?))
 }
 
+/// 把设置里的提醒偏好转成判定规则。
+fn alert_rule(settings: &settings::TrendsSetting) -> trends::AlertRule {
+    trends::AlertRule {
+        enabled: settings.alert,
+        threshold: settings.threshold_gb * 1_000_000_000,
+        window_days: settings.window_days as i64,
+    }
+}
+
+/// 有命中且用户打开了通知时发一条系统通知；同一天只发一次。
+/// 通知失败只记日志：页面里的标记仍在，不影响主流程。
+fn notify_alerts(
+    app: &AppHandle,
+    dir: &Path,
+    report: &trends::TrendReport,
+    rule: trends::AlertRule,
+) {
+    if report.alerts.is_empty() {
+        return;
+    }
+    let day = trends::today();
+    if trends::notified_today(dir, day.day) {
+        return;
+    }
+    let names: Vec<String> = report
+        .alerts
+        .iter()
+        .take(3)
+        .map(|alert| {
+            format!(
+                "{} {}",
+                alert.name,
+                crate::trends::growth_label(alert.growth)
+            )
+        })
+        .collect();
+    let rest = report.alerts.len().saturating_sub(names.len());
+    let body = format!(
+        "{} 个应用 {} 天增长超过 {} GB：{}{}",
+        report.alerts.len(),
+        report.alerts[0].window_days,
+        rule.threshold / 1_000_000_000,
+        names.join("、"),
+        if rest > 0 {
+            format!(" 等 {rest} 个")
+        } else {
+            String::new()
+        }
+    );
+    {
+        use tauri_plugin_notification::NotificationExt;
+        if let Err(error) = app
+            .notification()
+            .builder()
+            .title("桌面脉搏 · 应用占用增长")
+            .body(&body)
+            .show()
+        {
+            log::warn!("应用趋势：发送系统通知失败：{error}");
+            return;
+        }
+    }
+    if let Err(error) = trends::mark_notified(dir, day.day) {
+        log::warn!("应用趋势：记录通知日期失败：{error}");
+    }
+}
+
 /// 读取已存的应用趋势快照，不做测量。没有记录时返回空报告。
 #[tauri::command]
-fn app_trends(app: AppHandle) -> Result<trends::TrendReport, String> {
+fn app_trends(
+    app: AppHandle,
+    settings: State<'_, settings::SettingsState>,
+) -> Result<trends::TrendReport, String> {
     let dir = data_dir(&app)?;
     let store = trends::load(&dir);
-    Ok(trends::report(&store, None, &trends::today()))
+    let rule = settings
+        .snapshot()
+        .map(|snapshot| alert_rule(&snapshot.trends))?;
+    Ok(trends::report(&store, None, &trends::today(), rule))
 }
 
 /// 立即测量一次各应用数据目录的占用，覆盖今天的快照并返回报告。
@@ -874,9 +947,13 @@ fn app_trends(app: AppHandle) -> Result<trends::TrendReport, String> {
 async fn measure_app_trends(
     app: AppHandle,
     state: State<'_, AppState>,
+    settings: State<'_, settings::SettingsState>,
 ) -> Result<trends::TrendReport, String> {
     let dir = data_dir(&app)?;
     let home = home(&app)?;
+    let snapshot = settings.snapshot()?;
+    let rule = alert_rule(&snapshot.trends);
+    let notify = snapshot.trends.notify;
     let state = state.inner().clone();
     {
         let mut busy = state.trend_busy.lock().map_err(|error| error.to_string())?;
@@ -888,6 +965,7 @@ async fn measure_app_trends(
     state.trend_cancelled.store(false, Ordering::Relaxed);
     let cancelled = state.trend_cancelled.clone();
     let progress_app = app.clone();
+    let target = dir.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let roots = scan::Roots::resolve(&home);
         let mut emitted = Instant::now();
@@ -910,14 +988,24 @@ async fn measure_app_trends(
         }
         let day = trends::today();
         let snapshot = trends::snapshot(day, &measured);
-        let store = trends::Store::record_and_save(&dir, snapshot, &measured)?;
-        Ok(trends::report(&store, Some(&measured), &trends::today()))
+        let store = trends::Store::record_and_save(&target, snapshot, &measured)?;
+        Ok(trends::report(
+            &store,
+            Some(&measured),
+            &trends::today(),
+            rule,
+        ))
     })
     .await;
     if let Ok(mut busy) = state.trend_busy.lock() {
         *busy = false;
     }
-    outcome.map_err(|error| error.to_string())?
+    // 外层是 join 错误，内层是测量/落盘错误，两层都要展开。
+    let report = outcome.map_err(|error| error.to_string())??;
+    if notify {
+        notify_alerts(&app, &dir, &report, rule);
+    }
+    Ok(report)
 }
 
 #[tauri::command]
@@ -1387,6 +1475,7 @@ macro_rules! handler {
             settings::save_capture_delay,
             settings::save_capture_output,
             settings::pick_save_directory,
+            settings::save_trends_setting,
             scan_folder,
             scan_progress,
             scan_children,
@@ -1472,12 +1561,24 @@ fn main() {
                             return;
                         }
                     };
+                    let settings = handle
+                        .state::<settings::SettingsState>()
+                        .snapshot()
+                        .unwrap_or_default();
+                    let rule = alert_rule(&settings.trends);
+                    let notify = settings.trends.notify;
+                    let target = dir.clone();
+                    let notify_handle = handle.clone();
                     let measured = tauri::async_runtime::spawn_blocking(move || {
-                        trends::sweep(&handle, &dir);
+                        trends::sweep(&handle, &target, rule)
                     })
                     .await;
-                    if let Err(error) = measured {
-                        log::warn!("应用趋势：后台采样失败：{error}");
+                    match measured {
+                        Ok(Some(report)) if notify => {
+                            notify_alerts(&notify_handle, &dir, &report, rule)
+                        }
+                        Ok(_) => {}
+                        Err(error) => log::warn!("应用趋势：后台采样失败：{error}"),
                     }
                 });
             }
@@ -1495,6 +1596,7 @@ fn main() {
             capture::drop_pin(window, event);
         })
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 

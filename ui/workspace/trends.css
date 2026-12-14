@@ -1,15 +1,16 @@
 /* 应用趋势页：与状态页同一套栅格与字号，表格更密，走势线用主题强调色。 */
+/* 用纵向 flex 而不是固定网格行：提示带是可选元素，缺一个不该让整页错位。 */
 .trends {
   grid-row: 3;
   min-height: 0;
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   padding: 15px 17px 12px;
   gap: 10px;
   background: linear-gradient(150deg, var(--lift), var(--page) 75%);
 }
-.trends-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.trends-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex: none; }
 .trends-header h1 { margin: 0 0 4px; font-size: var(--text-title); }
 .trends-header p { margin: 0; color: var(--muted); font-size: var(--text-xs); max-width: 62ch; }
 .trends-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
@@ -17,7 +18,7 @@
 .trends-actions button { min-height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); font-size: var(--control-font-sm); }
 .trends-actions select { min-height: var(--control-h-sm); font-size: var(--control-font-sm); }
 
-.trends-toolbar { display: flex; align-items: center; gap: 10px; }
+.trends-toolbar { display: flex; align-items: center; gap: 10px; flex: none; }
 #trends-search {
   min-height: var(--control-h-sm); width: 220px; padding: 0 var(--control-pad-x-sm);
   color: inherit; background: var(--input); border: 1px solid var(--line);
@@ -27,6 +28,7 @@
 .trends-warn { color: var(--amber); font-size: var(--text-xs); }
 
 .trends-body {
+  flex: 1;
   min-height: 0;
   overflow: auto;
   border: 1px solid var(--line);
@@ -70,7 +72,7 @@
 .trends-empty p { margin: 0; font-size: var(--text-sm); }
 .trends-empty button { min-height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); font-size: var(--control-font-sm); }
 
-.trends-footer { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: var(--text-xs); }
+.trends-footer { display: flex; flex: none; justify-content: space-between; gap: 12px; color: var(--muted); font-size: var(--text-xs); }
 .trends-elapsed { font-variant-numeric: tabular-nums; }
 
 @media (max-width: 800px) {
@@ -93,3 +95,14 @@
 .trends th[aria-sort="ascending"] button::after { content: ' ↑'; }
 .trends th[aria-sort="descending"] button::after { content: ' ↓'; }
 .trends th.trends-name button { padding-left: 0; }
+
+/* 异常增长提示带与行标记：只在命中阈值时出现，不占常规版面。 */
+.trends-alert {
+  margin: 0; flex: none; display: flex; align-items: center; gap: 7px;
+  padding: 7px 11px; border: 1px solid var(--amber); border-radius: var(--control-radius);
+  background: var(--stripe);
+  color: var(--text); font-size: var(--text-xs);
+}
+.trends-alert span { color: var(--amber); }
+.trends-row[data-alert] .trends-name { color: var(--amber); font-weight: 650; }
+.trends-flag { margin-right: 2px; color: var(--amber); font-size: 9px; }

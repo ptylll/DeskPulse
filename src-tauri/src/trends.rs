@@ -114,6 +114,9 @@ struct StoreFile {
     version: u32,
     #[serde(default)]
     paths: BTreeMap<String, Vec<String>>,
+    /// 最近一次发出异常增长通知的儒略日；同一天不再重复通知。
+    #[serde(default)]
+    notified_day: i64,
     #[serde(default)]
     days: Vec<Day>,
 }
@@ -122,6 +125,7 @@ struct StoreFile {
 #[derive(Default)]
 pub struct Store {
     paths: BTreeMap<String, Vec<String>>,
+    notified_day: i64,
     days: Vec<Day>,
 }
 
@@ -146,6 +150,44 @@ pub struct Measured {
     pub elapsed_ms: u64,
 }
 
+/// 异常增长判定规则。窗口只支持 7 天与 30 天，与页面上的两列对应。
+#[derive(Clone, Copy)]
+pub struct AlertRule {
+    pub enabled: bool,
+    /// 窗口期增量达到该值才提醒。
+    pub threshold: u64,
+    pub window_days: i64,
+}
+
+impl AlertRule {
+    /// 不做判定：只算数字，不标记。只给测试与「关掉标记」的默认比较用。
+    #[cfg(test)]
+    pub fn off() -> Self {
+        Self {
+            enabled: false,
+            threshold: 0,
+            window_days: 7,
+        }
+    }
+
+    /// 该行的窗口期增量；只支持 7 与 30 天，其余按 7 天处理。
+    fn growth(self, row: &TrendRow) -> Option<i64> {
+        if self.window_days >= 30 {
+            row.month
+        } else {
+            row.week
+        }
+    }
+}
+
+/// 一条提醒：应用名、窗口期增量与窗口天数。
+#[derive(Clone, Serialize)]
+pub struct Alert {
+    pub name: String,
+    pub growth: i64,
+    pub window_days: i64,
+}
+
 /// 单行趋势。增量是与基准快照的差值，`None` 表示没有可比基准。
 #[derive(Clone, Serialize)]
 pub struct TrendRow {
@@ -157,6 +199,8 @@ pub struct TrendRow {
     pub month: Option<i64>,
     /// 最近 30 天的占用，缺失日为 `null`。
     pub spark: Vec<Option<u64>>,
+    /// 窗口期增量达到阈值，页面上标出来。
+    pub flagged: bool,
 }
 
 #[derive(Serialize)]
@@ -168,6 +212,8 @@ pub struct TrendReport {
     /// 本次是否新做了一次测量。
     pub measured_now: bool,
     pub rows: Vec<TrendRow>,
+    /// 命中阈值的应用，按增量从大到小；未开启标记时为空。
+    pub alerts: Vec<Alert>,
     pub skipped: u64,
     pub truncated: bool,
     pub elapsed_ms: u64,
@@ -194,6 +240,7 @@ pub fn load(dir: &Path) -> Store {
     match serde_json::from_slice::<StoreFile>(&bytes) {
         Ok(file) if file.version == STORE_VERSION => Store {
             paths: file.paths,
+            notified_day: file.notified_day,
             days: file.days,
         },
         _ => Store::default(),
@@ -223,6 +270,7 @@ impl Store {
         }
         Ok(Store {
             paths: file.paths,
+            notified_day: file.notified_day,
             days: file.days,
         })
     }
@@ -255,6 +303,7 @@ impl Store {
         let file = StoreFile {
             version: STORE_VERSION,
             paths: self.paths.clone(),
+            notified_day: self.notified_day,
             days: self.days.clone(),
         };
         let body = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
@@ -267,6 +316,23 @@ impl Store {
         store.record(day, measured);
         store.save(dir)?;
         Ok(store)
+    }
+}
+
+/// 增量的显示文本，例如 `+38 GB`、`−1.2 GB`。通知与页面共用同一套写法。
+pub fn growth_label(bytes: i64) -> String {
+    let sign = if bytes < 0 { '−' } else { '+' };
+    let mut amount = bytes.unsigned_abs() as f64;
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut unit = 0;
+    while amount >= 1000.0 && unit < units.len() - 1 {
+        amount /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{sign}{amount:.0} {}", units[unit])
+    } else {
+        format!("{sign}{amount:.1} {}", units[unit])
     }
 }
 
@@ -456,7 +522,12 @@ fn baseline(days: &[Day], target: i64) -> Option<&Day> {
 }
 
 /// 生成报告。`measured` 为 `None` 时只读历史，行数据取最新快照。
-pub fn report(store: &Store, measured: Option<&Measured>, now: &Day) -> TrendReport {
+pub fn report(
+    store: &Store,
+    measured: Option<&Measured>,
+    now: &Day,
+    rule: AlertRule,
+) -> TrendReport {
     let latest = measured
         .map(|measured| snapshot(now.clone(), measured))
         .or_else(|| store.latest().cloned());
@@ -466,6 +537,7 @@ pub fn report(store: &Store, measured: Option<&Measured>, now: &Day) -> TrendRep
             days: store.days.len(),
             measured_now: false,
             rows: Vec::new(),
+            alerts: Vec::new(),
             skipped: 0,
             truncated: false,
             elapsed_ms: 0,
@@ -524,9 +596,30 @@ pub fn report(store: &Store, measured: Option<&Measured>, now: &Day) -> TrendRep
                 week: delta(name, *bytes, 7),
                 month: delta(name, *bytes, 30),
                 spark,
+                flagged: false,
             }
         })
-        .collect();
+        .collect::<Vec<TrendRow>>();
+
+    // 判定只看正向增长，且必须有可比基准；新应用一出现就报警只是噪音。
+    let mut rows = rows;
+    let mut alerts = Vec::new();
+    if rule.enabled {
+        for row in &mut rows {
+            let Some(growth) = rule.growth(row) else {
+                continue;
+            };
+            if growth > 0 && growth as u64 >= rule.threshold {
+                row.flagged = true;
+                alerts.push(Alert {
+                    name: row.name.clone(),
+                    growth,
+                    window_days: rule.window_days,
+                });
+            }
+        }
+        alerts.sort_by(|left, right| right.growth.cmp(&left.growth));
+    }
 
     let measured_now = measured.is_some();
     let note = if store.days.len() < 2 && !measured_now {
@@ -542,6 +635,7 @@ pub fn report(store: &Store, measured: Option<&Measured>, now: &Day) -> TrendRep
         days: store.days.len(),
         measured_now,
         rows,
+        alerts,
         skipped: measured.map_or(0, |measured| measured.skipped),
         truncated: measured.is_some_and(|measured| measured.truncated),
         elapsed_ms: measured.map_or(0, |measured| measured.elapsed_ms),
@@ -549,32 +643,51 @@ pub fn report(store: &Store, measured: Option<&Measured>, now: &Day) -> TrendRep
     }
 }
 
+/// 今天是否已经发过异常增长通知。
+pub fn notified_today(dir: &Path, day: i64) -> bool {
+    load(dir).notified_day == day && day != 0
+}
+
+/// 记下今天已经提醒过，避免同一天重复弹通知。
+pub fn mark_notified(dir: &Path, day: i64) -> Result<(), String> {
+    let mut store = Store::guarded(dir)?;
+    store.notified_day = day;
+    store.save(dir)
+}
+
 /// 后台采样：今天还没有快照时才测量。失败只记日志，不影响启动。
-pub fn sweep(app: &tauri::AppHandle, dir: &Path) {
+/// 返回带告警判定的报告，由调用方决定要不要发通知。
+pub fn sweep(app: &tauri::AppHandle, dir: &Path, rule: AlertRule) -> Option<TrendReport> {
     use tauri::Manager;
     let day = today();
     let store = load(dir);
     if store.days.iter().any(|entry| entry.day == day.day) {
         log::info!("应用趋势：今天已有快照，跳过后台采样");
-        return;
+        return None;
     }
     let Ok(home) = app.path().home_dir() else {
-        return;
+        return None;
     };
     let roots = Roots::resolve(&home);
     let cancelled = AtomicBool::new(false);
     let mut progress = |_: &str, _: u64| {};
     let measured = measure(&roots, &cancelled, &mut progress);
     if measured.apps.is_empty() {
-        return;
+        return None;
     }
     match Store::record_and_save(dir, snapshot(day, &measured), &measured) {
-        Ok(store) => log::info!(
-            "应用趋势：后台记录了 {} 个应用，共 {} 天",
-            measured.apps.len(),
-            store.days()
-        ),
-        Err(error) => log::warn!("应用趋势：后台采样保存失败：{error}"),
+        Ok(store) => {
+            log::info!(
+                "应用趋势：后台记录了 {} 个应用，共 {} 天",
+                measured.apps.len(),
+                store.days()
+            );
+            Some(report(&store, Some(&measured), &today(), rule))
+        }
+        Err(error) => {
+            log::warn!("应用趋势：后台采样保存失败：{error}");
+            None
+        }
     }
 }
 
@@ -656,7 +769,7 @@ mod tests {
         };
         let now = day(20, &[("ToDesk", 200)]);
         let fresh = measured(&[("ToDesk", 200)]);
-        let report = report(&store, Some(&fresh), &now);
+        let report = report(&store, Some(&fresh), &now, AlertRule::off());
         let row = &report.rows[0];
         // 今天：基准是不晚于 19 的 17 号。
         assert_eq!(row.today, Some(30));
@@ -674,7 +787,7 @@ mod tests {
         };
         let now = day(20, &[("Old", 100), ("New", 900)]);
         let fresh = measured(&[("Old", 100), ("New", 900)]);
-        let report = report(&store, Some(&fresh), &now);
+        let report = report(&store, Some(&fresh), &now, AlertRule::off());
         let new = report.rows.iter().find(|row| row.name == "New").unwrap();
         assert_eq!(new.today, None, "新应用没有基准，不能拿 0 当基准");
         let old = report.rows.iter().find(|row| row.name == "Old").unwrap();
@@ -735,6 +848,90 @@ mod tests {
         assert!(!day.apps.contains_key("app000"), "占用最小的被裁掉");
     }
 
+    fn rule(threshold: u64, window_days: i64) -> AlertRule {
+        AlertRule {
+            enabled: true,
+            threshold,
+            window_days,
+        }
+    }
+
+    #[test]
+    fn alerts_use_the_configured_window_and_include_the_threshold() {
+        let store = Store {
+            days: vec![
+                day(10, &[("Big", 100), ("Small", 100)]),
+                day(19, &[("Big", 100), ("Small", 100)]),
+            ],
+            ..Store::default()
+        };
+        let now = day(20, &[]);
+        let fresh = measured(&[("Big", 500), ("Small", 150)]);
+
+        // 7 天基准是不晚于 13 号的 10 号：Big 涨 400，达到阈值；Small 涨 50，不到。
+        let weekly = report(&store, Some(&fresh), &now, rule(400, 7));
+        assert_eq!(weekly.alerts.len(), 1);
+        assert_eq!(weekly.alerts[0].name, "Big");
+        assert_eq!(weekly.alerts[0].growth, 400);
+        assert_eq!(weekly.alerts[0].window_days, 7);
+        let big = weekly.rows.iter().find(|row| row.name == "Big").unwrap();
+        let small = weekly.rows.iter().find(|row| row.name == "Small").unwrap();
+        assert!(big.flagged, "等于阈值也算命中");
+        assert!(!small.flagged);
+
+        // 30 天窗口没有不晚于 -10 的快照，两个都不标记。
+        let monthly = report(&store, Some(&fresh), &now, rule(1, 30));
+        assert!(monthly.alerts.is_empty());
+    }
+
+    #[test]
+    fn alerts_skip_apps_without_a_baseline_and_shrinking_apps() {
+        let store = Store {
+            days: vec![day(19, &[("Old", 100)])],
+            ..Store::default()
+        };
+        let now = day(20, &[]);
+        let fresh = measured(&[("Old", 40), ("New", 9_000)]);
+        let report = report(&store, Some(&fresh), &now, rule(1, 7));
+        assert!(
+            report.alerts.is_empty(),
+            "缩小的不提醒，新应用没有基准也不提醒"
+        );
+    }
+
+    #[test]
+    fn disabled_rule_keeps_rows_unflagged() {
+        let store = Store {
+            days: vec![day(19, &[("A", 0)])],
+            ..Store::default()
+        };
+        let now = day(20, &[]);
+        let fresh = measured(&[("A", 9_000)]);
+        let report = report(&store, Some(&fresh), &now, AlertRule::off());
+        assert!(report.alerts.is_empty());
+        assert!(report.rows.iter().all(|row| !row.flagged));
+    }
+
+    #[test]
+    fn notified_day_is_remembered_and_survives_reload() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        Store::record_and_save(dir, day(20, &[("A", 1)]), &measured(&[("A", 1)])).unwrap();
+        assert!(!notified_today(dir, 20));
+        mark_notified(dir, 20).unwrap();
+        assert!(notified_today(dir, 20));
+        assert!(!notified_today(dir, 21), "换一天可以再提醒");
+        assert_eq!(load(dir).days(), 1, "记录通知日期不影响快照");
+    }
+
+    #[test]
+    fn growth_label_matches_the_page_wording() {
+        assert_eq!(growth_label(38_000_000_000), "+38.0 GB");
+        assert_eq!(growth_label(205_000_000), "+205.0 MB");
+        assert_eq!(growth_label(-1_200_000_000), "−1.2 GB");
+        assert_eq!(growth_label(0), "+0 B");
+    }
+
     #[test]
     fn spark_has_thirty_days_and_today_uses_the_fresh_value() {
         let store = Store {
@@ -743,7 +940,7 @@ mod tests {
         };
         let now = day(20, &[("A", 30)]);
         let fresh = measured(&[("A", 30)]);
-        let report = report(&store, Some(&fresh), &now);
+        let report = report(&store, Some(&fresh), &now, AlertRule::off());
         let row = &report.rows[0];
         assert_eq!(row.spark.len(), 30);
         assert_eq!(row.spark[26], None, "更早的缺失日留空");

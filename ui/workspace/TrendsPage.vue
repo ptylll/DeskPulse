@@ -14,6 +14,13 @@ interface TrendRow {
   week: number | null;
   month: number | null;
   spark: (number | null)[];
+  flagged: boolean;
+}
+
+interface TrendAlert {
+  name: string;
+  growth: number;
+  window_days: number;
 }
 
 interface TrendReport {
@@ -21,6 +28,7 @@ interface TrendReport {
   days: number;
   measured_now: boolean;
   rows: TrendRow[];
+  alerts: TrendAlert[];
   skipped: number;
   truncated: boolean;
   elapsed_ms: number;
@@ -73,6 +81,16 @@ const rows = computed(() => {
     return (ascending.value ? leftValue - rightValue : rightValue - leftValue)
       || right.bytes - left.bytes;
   });
+});
+
+/** 提示带：命中阈值的应用名与增量，最多列三个。 */
+const alertSummary = computed(() => {
+  const alerts = report.value?.alerts ?? [];
+  if (!alerts.length) return '';
+  const names = alerts.slice(0, 3).map(alert => alert.name + ' · ' + delta(alert.growth));
+  const rest = alerts.length - names.length;
+  const days = alerts[0]?.window_days ?? 7;
+  return `${alerts.length} 个应用 ${days} 天增长超过阈值：${names.join('、')}${rest > 0 ? ` 等 ${rest} 个` : ''}`;
 });
 
 const total = computed(() => (report.value?.rows ?? []).reduce((sum, row) => sum + row.bytes, 0));
@@ -198,6 +216,10 @@ onBeforeUnmount(() => unlisten?.());
       </div>
     </header>
 
+    <p v-if="alertSummary" id="trends-alert" class="trends-alert" role="status">
+      <span aria-hidden="true">▲</span> {{ alertSummary }}
+    </p>
+
     <div class="trends-toolbar">
       <input id="trends-search" v-model="filter" type="search" placeholder="搜索应用" aria-label="搜索应用">
       <span id="trends-total" class="trends-total">
@@ -220,11 +242,13 @@ onBeforeUnmount(() => unlisten?.());
         </thead>
         <tbody>
           <template v-for="row in rows" :key="row.name">
-            <tr class="trends-row" :class="{ 'is-open': expanded === row.name }" :aria-expanded="expanded === row.name"
+            <tr class="trends-row" :class="{ 'is-open': expanded === row.name }" :data-alert="row.flagged || undefined"
+              :aria-expanded="expanded === row.name"
               tabindex="0" @click="toggle(row.name)" @keydown.enter.prevent="toggle(row.name)"
               @keydown.space.prevent="toggle(row.name)">
-              <td class="trends-name">
+              <td class="trends-name" :title="row.flagged ? '窗口期增长超过阈值' : undefined">
                 <span class="trends-caret" aria-hidden="true">{{ expanded === row.name ? '▾' : '▸' }}</span>
+                <span v-if="row.flagged" class="trends-flag" aria-hidden="true">▲</span>
                 {{ row.name }}
               </td>
               <td class="trends-bytes">{{ size(row.bytes) }}</td>
