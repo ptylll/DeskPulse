@@ -533,7 +533,9 @@ mod tests {
         touch(&outside.join("huge.bin"), 1000);
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&outside, root.join("node_modules")).unwrap();
+            // 同名目录前面已经建过，先清掉再建链接，否则 symlink 会因目标已存在而失败。
+            fs::remove_dir_all(root.join("node_modules")).expect("清理旧目录");
+            std::os::unix::fs::symlink(&outside, root.join("node_modules")).expect("建符号链接");
             let report = run(&root);
             assert!(report.items.is_empty(), "符号链接产物目录不统计");
         }
