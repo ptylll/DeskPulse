@@ -9,6 +9,10 @@ export const palettes = [
   { id: 'copper', label: '玄岩铜' },
   { id: 'indigo', label: '靛夜蓝' },
   { id: 'pine', label: '深松绿' },
+  { id: 'neon', label: '深夜霓虹' },
+  { id: 'glass', label: '玻璃偏振' },
+  { id: 'mint', label: '终端仪表' },
+  { id: 'aurora', label: '极光岩板' },
 ] as const;
 export type Palette = typeof palettes[number]['id'];
 

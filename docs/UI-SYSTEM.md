@@ -48,6 +48,23 @@ token 全部放在 `ui/shared/style.css` 的 `:root`，其余文件只引用变�
 
 **按钮、下拉框、输入框共用同一套高度、圆角、字号与左右内边距**，因此三者并排时基线完全对齐。下拉框额外留 26px 的右侧空间给箭头，箭头用两层渐变画出（可跟随主题色），不引入图片资源。
 
+### 2.3 材质尺度（配色可覆盖）
+
+尺寸之外的观感由一组材质 token 控制，默认值等于现有观感，只有新配色会改写：
+
+| token | 默认 | 用途 |
+| --- | --- | --- |
+| `--panel-radius` | 13px | 地图、对话框、指标卡的面板圆角（控件仍用 `--control-radius`） |
+| `--line-strong` | `var(--selected)` | 选中态描边，比 `--line` 强一档 |
+| `--glow` | `none` | 选中态、主按钮的发光。只用在焦点、选中、primary 三处 |
+| `--chip` | `var(--selected)` | 浅底小块（导航容器、徽标） |
+| `--panel-blur` | `none` | 半透明面板的 `backdrop-filter`，玻璃偏振配色用它做毛玻璃 |
+| `--num-font` | `inherit` | 读数与快捷键的字体，科技感配色切成等宽 |
+| `--page-deco` / `--page-deco-size` | `none` / `auto` | 页面底纹（网格、扫描线、极光径向光），只铺在主窗口、截图工作台与地图面板 |
+| `--ring-sheen` | `none` | 面板边缘的渐变发丝线，极光岩板配色用它 |
+
+配色覆盖材质时要注意两点：`--page-deco` 只接受 `background-image` 合法值（不能带 `0 0 / 100% 32px` 这类 `background` 简写片段，位置与尺寸放 `--page-deco-size`）；覆盖层（`body.overlay`）与贴图窗口（`body.pin-view`）不铺底纹，保持透明与干净。
+
 ## 3. 落地方式
 
 1. `style.css` 定义 token，并把 `button`、`select`、`input`、`textarea` 的默认样式改成引用 token。
