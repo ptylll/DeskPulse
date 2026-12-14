@@ -11,6 +11,7 @@ mod scan;
 mod settings;
 mod status;
 mod store;
+mod trends;
 
 use scan::cleanup::{CleanupPlan, PlanItem};
 use scan::{Completeness, Entry, IndexNode, LargeFile, Scan, ScanPhase, ScanProgress, TypeShare};
@@ -160,6 +161,9 @@ struct AppState {
     cancelled: Arc<AtomicBool>,
     /// 清理会话令牌的单调来源：会话对象本身用完即清，令牌不能跟着归零。
     cleanup_seq: Arc<AtomicU64>,
+    /// 应用趋势正在测量；同时只允许一次，避免重复扫盘。
+    trend_busy: Arc<Mutex<bool>>,
+    trend_cancelled: Arc<AtomicBool>,
 }
 
 fn home(app: &AppHandle) -> Result<PathBuf, String> {
@@ -857,6 +861,70 @@ fn cleanup_history(app: AppHandle) -> Result<Vec<store::CleanupRecord>, String> 
     Ok(store::load_history(&data_dir(&app)?))
 }
 
+/// 读取已存的应用趋势快照，不做测量。没有记录时返回空报告。
+#[tauri::command]
+fn app_trends(app: AppHandle) -> Result<trends::TrendReport, String> {
+    let dir = data_dir(&app)?;
+    let store = trends::load(&dir);
+    Ok(trends::report(&store, None, &trends::today()))
+}
+
+/// 立即测量一次各应用数据目录的占用，覆盖今天的快照并返回报告。
+#[tauri::command]
+async fn measure_app_trends(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<trends::TrendReport, String> {
+    let dir = data_dir(&app)?;
+    let home = home(&app)?;
+    let state = state.inner().clone();
+    {
+        let mut busy = state.trend_busy.lock().map_err(|error| error.to_string())?;
+        if *busy {
+            return Err("正在测量应用占用，请稍候".into());
+        }
+        *busy = true;
+    }
+    state.trend_cancelled.store(false, Ordering::Relaxed);
+    let cancelled = state.trend_cancelled.clone();
+    let progress_app = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let roots = scan::Roots::resolve(&home);
+        let mut emitted = Instant::now();
+        let mut progress = move |name: &str, bytes: u64| {
+            if emitted.elapsed() < std::time::Duration::from_millis(250) {
+                return;
+            }
+            emitted = Instant::now();
+            let _ = progress_app.emit(
+                "trends-progress",
+                serde_json::json!({ "current": name, "bytes": bytes }),
+            );
+        };
+        let measured = trends::measure(&roots, &cancelled, &mut progress);
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("测量已取消".to_string());
+        }
+        if measured.apps.is_empty() {
+            return Err("没有找到可测量的应用数据目录".to_string());
+        }
+        let day = trends::today();
+        let snapshot = trends::snapshot(day, &measured);
+        let store = trends::Store::record_and_save(&dir, snapshot, &measured)?;
+        Ok(trends::report(&store, Some(&measured), &trends::today()))
+    })
+    .await;
+    if let Ok(mut busy) = state.trend_busy.lock() {
+        *busy = false;
+    }
+    outcome.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn cancel_trends(state: State<'_, AppState>) {
+    state.trend_cancelled.store(true, Ordering::Relaxed);
+}
+
 #[tauri::command]
 fn cleanup_progress(state: State<'_, AppState>) -> Result<Option<CleanupProgress>, String> {
     let cleanup = state.cleanup.lock().map_err(|error| error.to_string())?;
@@ -1328,6 +1396,9 @@ macro_rules! handler {
             scan_related_caches,
             scan_artifacts,
             cancel_artifacts,
+            app_trends,
+            measure_app_trends,
+            cancel_trends,
             cancel_scan,
             reveal,
             trash_cache,
@@ -1388,6 +1459,28 @@ fn main() {
             app.manage(settings::SettingsState::new(settings.clone()));
             status::setup(app.handle(), settings.delay.seconds)?;
             capture::setup(app.handle(), &settings);
+            // 应用趋势一天一条快照。启动 45 秒后若今天还没有记录，后台静默测一次；
+            // 失败只记日志，不打扰用户，也不再安排定时器。
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+                    let dir = match data_dir(&handle) {
+                        Ok(dir) => dir,
+                        Err(error) => {
+                            log::warn!("应用趋势：找不到数据目录：{error}");
+                            return;
+                        }
+                    };
+                    let measured = tauri::async_runtime::spawn_blocking(move || {
+                        trends::sweep(&handle, &dir);
+                    })
+                    .await;
+                    if let Err(error) = measured {
+                        log::warn!("应用趋势：后台采样失败：{error}");
+                    }
+                });
+            }
             log::info!(
                 "桌面脉搏 {} 启动于 {} {}",
                 app.package_info().version,

@@ -7,6 +7,7 @@ import SettingsDialog from './SettingsDialog.vue';
 import SettingsMenu from './SettingsMenu.vue';
 import UpdateDialog from './UpdateDialog.vue';
 import TransferPage from './transfer/TransferPage.vue';
+import TrendsPage from './TrendsPage.vue';
 import BrandMark from '../shared/BrandMark.vue';
 import { number, size } from '../shared/format';
 import { fileManagerName, isMac, trashName } from '../shared/platform';
@@ -19,7 +20,7 @@ import { buildTreemap, cacheBlockReason, completenessNote, incomplete, totalOf,
   type ScanFinished, type ScanOptions, type ScanProgress, type ScanReport, type ScanView, type TypeShare }
   from './storage';
 
-type Page = 'disk' | 'caches' | 'dashboard' | 'transfer';
+type Page = 'disk' | 'caches' | 'dashboard' | 'trends' | 'transfer';
 /** 磁盘页的四种视图：面积图、大文件、类型构成、构建产物（只读）。 */
 type View = 'map' | 'large' | 'types' | 'artifacts';
 
@@ -851,6 +852,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
         :title="scanNav === 'caches' ? (cleaning ? '正在清理' : (scanCurrent || '正在扫描')) : undefined"
         @click="switchPage('caches')">应用清理</button>
       <button id="dashboard-tab" :aria-pressed="page === 'dashboard'" @click="switchPage('dashboard')">状态</button>
+      <button v-if="nativeTools" id="trends-tab" :aria-pressed="page === 'trends'" @click="switchPage('trends')">应用趋势</button>
       <button id="transfer-tab" :aria-pressed="page === 'transfer'" @click="switchPage('transfer')">互传</button>
     </nav>
     <div class="main-header-actions">
@@ -1025,6 +1027,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
     </section>
   </main>
   <DashboardPage :active="page === 'dashboard'" />
+  <TrendsPage :active="page === 'trends'" />
   <TransferPage :active="page === 'transfer'" />
   <CleanupDialog ref="cleanupDialog" :apply="applyCleanup" @rescan="rescanCleanup" />
   <dialog id="confirmation" ref="confirmation" @close="finishTrash">

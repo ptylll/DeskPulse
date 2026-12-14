@@ -279,13 +279,13 @@ fn device(_meta: &fs::Metadata) -> u64 {
 }
 
 #[cfg(windows)]
-fn is_reparse_point(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(meta: &fs::Metadata) -> bool {
     // Junctions and mount points are reparse points even if reported as directories.
     meta.file_attributes() & 0x400 != 0
 }
 
 #[cfg(unix)]
-fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(_meta: &fs::Metadata) -> bool {
     false
 }
 
@@ -1012,6 +1012,11 @@ impl Roots {
             roaming_app_data: Some(home.join("AppData/Roaming")),
             temp: temp.map(Path::to_path_buf),
         }
+    }
+
+    /// 根目录的绝对路径，供目录枚举类功能复用（趋势测量等）。测试里走 `for_test` 夹具。
+    pub fn base_path(&self, root: Root) -> Option<&Path> {
+        self.base(root)
     }
 
     fn base(&self, root: Root) -> Option<&Path> {
