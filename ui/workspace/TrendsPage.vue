@@ -2,20 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { size } from '../shared/format';
 import { errorText, invoke, listen, type UnlistenFn } from '../shared/tauri';
+import TrendDetail, { type TrendRow } from './TrendDetail.vue';
 import './trends.css';
 
 const props = defineProps<{ active: boolean }>();
-
-interface TrendRow {
-  name: string;
-  paths: string[];
-  bytes: number;
-  today: number | null;
-  week: number | null;
-  month: number | null;
-  spark: (number | null)[];
-  flagged: boolean;
-}
 
 interface TrendAlert {
   name: string;
@@ -28,6 +18,7 @@ interface TrendReport {
   days: number;
   measured_now: boolean;
   rows: TrendRow[];
+  spark_dates: string[];
   alerts: TrendAlert[];
   skipped: number;
   truncated: boolean;
@@ -58,7 +49,8 @@ const status = ref('');
 const filter = ref('');
 const sort = ref<SortField>('week');
 const ascending = ref(false);
-const expanded = ref<string | null>(null);
+/** 详情视图的应用名；为 null 时显示列表。 */
+const selected = ref<string | null>(null);
 const progress = ref('');
 
 const rows = computed(() => {
@@ -102,6 +94,10 @@ const measuredText = computed(() => {
   const clock = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
   return `采样于 ${day} ${clock} · 已记录 ${report.value?.days ?? 0} 天`;
 });
+
+/** 详情视图要用整份报告里的原始行，搜索过滤不影响。 */
+const selectedRow = computed(() =>
+  (report.value?.rows ?? []).find(row => row.name === selected.value) ?? null);
 
 /** 增量的显示：null 表示没有基准，正数带 +，负数用减号，绝对值按大小选单位。 */
 function delta(value: number | null): string {
@@ -150,8 +146,8 @@ function sortBy(field: SortField): void {
   sort.value = field;
 }
 
-function toggle(name: string): void {
-  expanded.value = expanded.value === name ? null : name;
+function openDetail(name: string): void {
+  selected.value = name;
 }
 
 async function load(): Promise<void> {
@@ -219,11 +215,11 @@ onBeforeUnmount(() => unlisten?.());
       </div>
     </header>
 
-    <p v-if="alertSummary" id="trends-alert" class="trends-alert" role="status">
+    <p v-if="alertSummary && !selectedRow" id="trends-alert" class="trends-alert" role="status">
       <span aria-hidden="true">▲</span> {{ alertSummary }}
     </p>
 
-    <div class="trends-toolbar">
+    <div v-if="!selectedRow" class="trends-toolbar">
       <input id="trends-search" v-model="filter" type="search" placeholder="搜索应用" aria-label="搜索应用">
       <span id="trends-total" class="trends-total">
         共 {{ report?.rows.length ?? 0 }} 个应用 · {{ size(total) }}
@@ -231,7 +227,10 @@ onBeforeUnmount(() => unlisten?.());
       <span v-if="report?.truncated" class="trends-warn">部分目录达到条目上限</span>
     </div>
 
-    <div id="trends-body" class="trends-body">
+    <TrendDetail v-if="selectedRow" :row="selectedRow" :dates="report?.spark_dates ?? []"
+      @back="selected = null" @reveal="reveal" />
+
+    <div v-else id="trends-body" class="trends-body">
       <table v-if="rows.length">
         <thead>
           <tr>
@@ -245,12 +244,12 @@ onBeforeUnmount(() => unlisten?.());
         </thead>
         <tbody>
           <template v-for="row in rows" :key="row.name">
-            <tr class="trends-row" :class="{ 'is-open': expanded === row.name }" :data-alert="row.flagged || undefined"
-              :aria-expanded="expanded === row.name"
-              tabindex="0" @click="toggle(row.name)" @keydown.enter.prevent="toggle(row.name)"
-              @keydown.space.prevent="toggle(row.name)">
+            <tr class="trends-row" :data-alert="row.flagged || undefined" tabindex="0"
+              :title="'查看 ' + row.name + ' 的趋势详情'"
+              @click="openDetail(row.name)" @keydown.enter.prevent="openDetail(row.name)"
+              @keydown.space.prevent="openDetail(row.name)">
               <td class="trends-name" :title="row.flagged ? '窗口期增长超过阈值' : undefined">
-                <span class="trends-caret" aria-hidden="true">{{ expanded === row.name ? '▾' : '▸' }}</span>
+                <span class="trends-caret" aria-hidden="true">›</span>
                 <span v-if="row.flagged" class="trends-flag" aria-hidden="true">▲</span>
                 {{ row.name }}
               </td>
@@ -264,21 +263,6 @@ onBeforeUnmount(() => unlisten?.());
                     fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"
                     stroke-linejoin="round" />
                 </svg>
-              </td>
-            </tr>
-            <tr v-if="expanded === row.name" class="trends-detail">
-              <td colspan="6">
-                <p v-if="!row.paths.length">这次采样没有记录目录。</p>
-                <ul v-else>
-                  <li v-for="path in row.paths" :key="path">
-                    <span>{{ path }}</span>
-                    <button type="button" @click.stop="reveal(path)">定位</button>
-                  </li>
-                </ul>
-                <p class="trends-note">
-                  只测量、不删除。主目录以外的应用数据不计入，外接盘与网络盘也不扫描。
-                  <template v-if="row.month === null && report && report.days < 2">再采几天才有 7 天与 30 天增量。</template>
-                </p>
               </td>
             </tr>
           </template>

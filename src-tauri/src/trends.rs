@@ -20,6 +20,8 @@ pub const STORE_VERSION: u32 = 1;
 pub const KEEP_DAYS: usize = 120;
 /// 单日最多留痕的应用个数，按占用从大到小取。
 pub const MAX_APPS: usize = 60;
+/// 报告里走势序列的长度。界面图表与 `spark_dates` 都按它对齐。
+pub const SPARK_DAYS: i64 = 30;
 /// 单个应用目录的条目预算，防止在主目录里跑太久。
 pub const ENTRY_BUDGET: u64 = 120_000;
 /// 目录递归深度上限：应用目录很少超过 8 层，再深多半是缓存自建的分片目录。
@@ -197,7 +199,7 @@ pub struct TrendRow {
     pub today: Option<i64>,
     pub week: Option<i64>,
     pub month: Option<i64>,
-    /// 最近 30 天的占用，缺失日为 `null`。
+    /// 最近 30 天的占用，缺失日为 `null`。下标与报告顶层的 `spark_dates` 对齐。
     pub spark: Vec<Option<u64>>,
     /// 窗口期增量达到阈值，页面上标出来。
     pub flagged: bool,
@@ -211,6 +213,8 @@ pub struct TrendReport {
     pub days: usize,
     /// 本次是否新做了一次测量。
     pub measured_now: bool,
+    /// 与每行 `spark` 下标一一对应的日期（`YYYY-MM-DD`），详情页图表当横轴用。
+    pub spark_dates: Vec<String>,
     pub rows: Vec<TrendRow>,
     /// 命中阈值的应用，按增量从大到小；未开启标记时为空。
     pub alerts: Vec<Alert>,
@@ -367,6 +371,22 @@ pub fn is_known_path(store: &Store, path: &str) -> bool {
         let head = path.get(..trimmed.len()).unwrap_or_default();
         same_text(head, trimmed) && (rest.starts_with('/') || rest.starts_with('\\'))
     })
+}
+
+/// 儒略日换算成 `YYYY-MM-DD`。图表横轴要给缺失日也标日期，所以单独抽出来。
+fn date_text(day: i64) -> String {
+    let Ok(day) = i32::try_from(day) else {
+        return String::new();
+    };
+    match time::Date::from_julian_day(day) {
+        Ok(date) => format!(
+            "{:04}-{:02}-{:02}",
+            date.year(),
+            u8::from(date.month()),
+            date.day()
+        ),
+        Err(_) => String::new(),
+    }
 }
 
 /// 本地的「今天是哪一天」。
@@ -569,6 +589,9 @@ pub fn report(
             measured_at: None,
             days: store.days.len(),
             measured_now: false,
+            spark_dates: (0..SPARK_DAYS)
+                .map(|offset| date_text(now.day - SPARK_DAYS + 1 + offset))
+                .collect(),
             rows: Vec::new(),
             alerts: Vec::new(),
             skipped: 0,
@@ -598,13 +621,16 @@ pub fn report(
         Some(bytes as i64 - previous as i64)
     };
 
-    let spark_from = now.day - 29;
+    let spark_from = now.day - SPARK_DAYS + 1;
+    let spark_dates = (0..SPARK_DAYS)
+        .map(|offset| date_text(spark_from + offset))
+        .collect::<Vec<_>>();
     let rows = latest
         .apps
         .iter()
         .map(|(name, bytes)| {
-            let mut spark = Vec::with_capacity(30);
-            for offset in 0..30 {
+            let mut spark = Vec::with_capacity(SPARK_DAYS as usize);
+            for offset in 0..SPARK_DAYS {
                 let key = spark_from + offset;
                 spark.push(
                     days.iter()
@@ -667,6 +693,7 @@ pub fn report(
         measured_at: Some(now.at),
         days: store.days.len(),
         measured_now,
+        spark_dates,
         rows,
         alerts,
         skipped: measured.map_or(0, |measured| measured.skipped),
@@ -1003,6 +1030,10 @@ mod tests {
         let report = report(&store, Some(&fresh), &now, AlertRule::off());
         let row = &report.rows[0];
         assert_eq!(row.spark.len(), 30);
+        // 横轴日期与 spark 同长同序；夹具里的儒略日很小，只验可读性不验具体年份。
+        assert_eq!(report.spark_dates.len(), 30);
+        assert_eq!(row.spark.len(), report.spark_dates.len());
+        assert!(report.spark_dates.iter().all(|date| date.len() >= 10));
         assert_eq!(row.spark[26], None, "更早的缺失日留空");
         assert_eq!(row.spark[27], Some(10));
         assert_eq!(row.spark[28], Some(20));
