@@ -180,8 +180,11 @@ async function measureNow(): Promise<void> {
   }
 }
 
+/// 定位用趋势自己的命令：`reveal` 的守卫只认扫描会话里的路径，趋势页的目录永远过不去。
 function reveal(path: string): void {
-  void invoke('reveal', { path }).catch(reason => { status.value = errorText(reason); });
+  void invoke('reveal_trend_path', { path }).catch(reason => {
+    status.value = '定位失败：' + errorText(reason);
+  });
 }
 
 let unlisten: UnlistenFn | undefined;

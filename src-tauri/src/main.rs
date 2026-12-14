@@ -647,22 +647,12 @@ fn cancel_scan(state: State<'_, AppState>) {
     state.cancelled.store(true, Ordering::Relaxed);
 }
 
-#[tauri::command]
-fn reveal(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let session = state.session.lock().map_err(|error| error.to_string())?;
-    let known = session.rows.iter().any(|entry| entry.path == path)
-        || session
-            .root
-            .as_ref()
-            .and_then(|root| root.find(&path))
-            .is_some();
-    if !known {
-        return Err("请先扫描这个项目".into());
-    }
+/// 在系统文件管理器里定位一个路径。调用方负责先校验路径来源。
+fn open_in_file_manager(path: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut command = Command::new("/usr/bin/open");
-        command.args(["-R", &path]);
+        command.args(["-R", path]);
         command
     };
     #[cfg(windows)]
@@ -676,6 +666,32 @@ fn reveal(state: State<'_, AppState>, path: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn reveal(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let session = state.session.lock().map_err(|error| error.to_string())?;
+    let known = session.rows.iter().any(|entry| entry.path == path)
+        || session
+            .root
+            .as_ref()
+            .and_then(|root| root.find(&path))
+            .is_some();
+    if !known {
+        return Err("请先扫描这个项目".into());
+    }
+    open_in_file_manager(&path)
+}
+
+/// 应用趋势页的定位。路径不在扫描会话里，白名单改用趋势存储里的目录清单。
+#[tauri::command]
+fn reveal_trend_path(app: AppHandle, path: String) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    let store = trends::load(&dir);
+    if !trends::is_known_path(&store, &path) {
+        return Err("这个目录不在趋势记录里，先量一次再定位".into());
+    }
+    open_in_file_manager(&path)
 }
 
 #[tauri::command]
@@ -1480,6 +1496,7 @@ macro_rules! handler {
             scan_progress,
             scan_children,
             scan_large_files,
+            reveal_trend_path,
             scan_type_breakdown,
             scan_options,
             scan_related_caches,

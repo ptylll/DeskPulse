@@ -336,6 +336,39 @@ pub fn growth_label(bytes: i64) -> String {
     }
 }
 
+/// 路径比较用的规范化：去掉尾部分隔符、Windows 上忽略大小写。
+fn same_text(left: &str, right: &str) -> bool {
+    let trim = |text: &str| text.trim_end_matches(['/', '\\']).to_string();
+    let (left, right) = (trim(left), trim(right));
+    #[cfg(windows)]
+    {
+        left.eq_ignore_ascii_case(&right)
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+/// 判断 `path` 是否就是某个已记录的目录，或落在它下面。
+///
+/// 趋势页的路径来自测量快照，不在扫描会话里，所以 `reveal` 的会话守卫用不上；
+/// 这里改用存储里的目录清单当白名单，避免命令被拿来打开任意路径。
+pub fn is_known_path(store: &Store, path: &str) -> bool {
+    store.paths.values().flatten().any(|dir| {
+        if same_text(dir, path) {
+            return true;
+        }
+        let trimmed = dir.trim_end_matches(['/', '\\']);
+        let rest = match path.get(trimmed.len()..) {
+            Some(rest) => rest,
+            None => return false,
+        };
+        let head = path.get(..trimmed.len()).unwrap_or_default();
+        same_text(head, trimmed) && (rest.starts_with('/') || rest.starts_with('\\'))
+    })
+}
+
 /// 本地的「今天是哪一天」。
 pub fn today() -> Day {
     let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
@@ -922,6 +955,33 @@ mod tests {
         assert!(notified_today(dir, 20));
         assert!(!notified_today(dir, 21), "换一天可以再提醒");
         assert_eq!(load(dir).days(), 1, "记录通知日期不影响快照");
+    }
+
+    #[test]
+    fn known_paths_accept_the_recorded_dir_and_its_children() {
+        let mut store = Store::default();
+        store.paths.insert(
+            "ToDesk".into(),
+            vec![
+                "/Users/me/Library/Application Support/ToDesk".into(),
+                "/Users/me/Library/Caches/ToDesk".into(),
+            ],
+        );
+        assert!(is_known_path(
+            &store,
+            "/Users/me/Library/Application Support/ToDesk"
+        ));
+        // 尾部分隔符不影响判定。
+        assert!(is_known_path(&store, "/Users/me/Library/Caches/ToDesk/"));
+        // 展开后的子目录也允许，但必须真的在目录下面。
+        assert!(is_known_path(
+            &store,
+            "/Users/me/Library/Caches/ToDesk/WebKit"
+        ));
+        // 前缀相同的兄弟目录不能蒙过去。
+        assert!(!is_known_path(&store, "/Users/me/Library/Caches/ToDesk2"));
+        assert!(!is_known_path(&store, "/tmp/anything"));
+        assert!(!is_known_path(&store, ""));
     }
 
     #[test]
