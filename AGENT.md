@@ -47,7 +47,7 @@ Windows 构建提供磁盘分析、系统状态、天气、互传、应用清理
 | 应用图标、原生托盘和页面标识 | `src-tauri/icons/`、`ui/shared/brand.ts`、`ui/shared/assets/` |
 | 互传 Tab、版本化状态和后台进程 | `ui/workspace/transfer/`、`ui/shared/device-hub/`、`src-tauri/src/device_hub/`、`crates/device-hub-*/` |
 | 主题偏好和配色 | `ui/shared/theme.ts`、`ui/shared/style.css`、`ui/workspace/WorkspaceApp.vue`、`set_app_theme` |
-| 主窗口「设置」下拉 | `ui/workspace/SettingsMenu.vue`、`ui/workspace/WorkspaceApp.vue` |
+| 主窗口「设置」下拉（macOS）与设置按钮（Windows），以及 `⌘,` / `Ctrl+,` 键盘入口 | `ui/workspace/SettingsMenu.vue`、`ui/workspace/WorkspaceApp.vue` |
 | 菜单栏弹窗和天气 | `ui/monitor/MonitorApp.vue`、`ui/monitor/WeatherPanel.vue`、`src-tauri/src/status/weather.rs` |
 | 截图工作台、选区覆盖层和贴图窗口 | `ui/screenshots/*App.vue`、`ui/screenshots/*-controller.ts`、`src-tauri/src/capture/mod.rs` |
 | 截图设置面板、快捷键与延时配置 | `ui/workspace/SettingsDialog.vue`、`ui/shared/capture-settings.ts`、`src-tauri/src/settings.rs` |

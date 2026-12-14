@@ -6,6 +6,10 @@ import {
   type ShortcutSetting,
 } from '../shared/capture-settings';
 import { errorText, invoke } from '../shared/tauri';
+import { isMac } from '../shared/platform';
+
+/** 主窗口自己的设置入口在不同平台不同：macOS 是右上角下拉，Windows 是直通按钮。 */
+const windowEntryHint = isMac ? '右上角「设置 → 截图设置…」或 ⌘,' : '右上角「设置」按钮或 Ctrl+,';
 
 const dialog = ref<HTMLDialogElement>();
 const settings = ref<CaptureSettings>({
@@ -30,6 +34,7 @@ function sync(next: CaptureSettings): void {
 async function open(): Promise<void> {
   message.value = '';
   recording.value = false;
+  if (dialog.value?.open) return;
   sync(await readCaptureSettings());
   dialog.value?.showModal();
   void refreshAutostart();
@@ -292,6 +297,7 @@ defineExpose({ open });
         <h3 id="entry-label">截图入口</h3>
         <ul class="entry-list" aria-labelledby="entry-label">
           <li><span>全局快捷键</span><small>{{ settings.shortcut.enabled ? shortcutLabel(settings.shortcut) + ' 直接进入区域选区' : '已关闭，可用下面这些入口' }}</small></li>
+          <li><span>主窗口设置</span><small>{{ windowEntryHint }}</small></li>
           <li><span>菜单栏弹窗「截图」</span><small>状态面板顶部按钮</small></li>
           <li><span>托盘菜单</span><small>截图工作台 · 区域截图 · 延时截图 · 截图设置…</small></li>
           <li><span>截图工作台</span><small>区域、主屏幕、导入图片与延时；窗口截图仅 macOS</small></li>

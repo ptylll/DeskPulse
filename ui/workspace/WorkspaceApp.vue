@@ -762,6 +762,15 @@ const openSettings = () => void settingsDialog.value?.open();
 const openTheme = () => void themeDialog.value?.open();
 const openUpdate = () => void updateDialog.value?.open(true);
 
+/** 设置面板的键盘入口：macOS ⌘,、Windows Ctrl+,。录制组合键时对话框在捕获阶段先拦住按键，不会和这里抢。 */
+const settingsShortcut = isMac ? '⌘,' : 'Ctrl+,';
+function openSettingsByKeyboard(event: KeyboardEvent): void {
+  if (event.code !== 'Comma' || event.repeat || event.altKey || event.shiftKey) return;
+  if (isMac ? !event.metaKey : !event.ctrlKey) return;
+  event.preventDefault();
+  openSettings();
+}
+
 async function captureFromSettings(): Promise<void> {
   // 让 WebView 先绘制收起菜单后的画面，再请求原生截图。
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -788,6 +797,7 @@ onMounted(() => {
   window.addEventListener('disklens-open-settings', openSettings);
   window.addEventListener('disklens-open-theme', openTheme);
   window.addEventListener('disklens-open-update', openUpdate);
+  window.addEventListener('keydown', openSettingsByKeyboard);
   // 启动即扫描个人目录；已有扫描在跑时只接管观察，不重复发起。
   void subscribeScan().then(running => {
     if (!running && !unmounted) void scan(null, false);
@@ -813,6 +823,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('disklens-open-settings', openSettings);
   window.removeEventListener('disklens-open-theme', openTheme);
   window.removeEventListener('disklens-open-update', openUpdate);
+  window.removeEventListener('keydown', openSettingsByKeyboard);
   observer?.disconnect();
   document.body.classList.remove('cache-mode');
 });
@@ -845,6 +856,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
     <div class="main-header-actions">
       <SettingsMenu v-if="isMac" :update-version="updateVersion" @update="updateDialog?.open()"
         @theme="openTheme" @capture="captureFromSettings" @settings="openSettings" />
+      <button v-else id="settings" type="button" :title="settingsShortcut + ' 打开设置'" @click="openSettings">设置</button>
       <button v-show="diskVisible" id="choose" class="primary" :disabled="diskBusy" @click="choose">选择文件夹…</button>
     </div>
   </header>
