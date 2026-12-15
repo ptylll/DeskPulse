@@ -185,7 +185,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --title "DeskPulse ${TAG#v}" --notes-file RELEASE-NOTES.md
+            gh release create "$TAG" --draft --title "DeskPulse $TAG" --notes-file RELEASE-NOTES.md
           fi
           gh release upload "$TAG" dist/* --clobber
           echo "Draft release for $TAG now holds every package and latest.json; review it and publish."
