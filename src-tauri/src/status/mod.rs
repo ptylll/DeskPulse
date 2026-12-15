@@ -14,7 +14,7 @@ use std::{
 use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent,
 };
@@ -468,15 +468,6 @@ fn capture_seconds_label(seconds: u64) -> String {
     format!("延时截图 · {seconds} 秒")
 }
 
-/// 「更新…」在检测到新版本后变成「更新 · 有新版本…」，点一下即开始安装。
-fn update_label(available: bool) -> &'static str {
-    if available {
-        "更新 · 有新版本…"
-    } else {
-        "更新…"
-    }
-}
-
 fn tray_tooltip(available: bool) -> &'static str {
     if available {
         "桌面脉搏 · 有新版本"
@@ -485,14 +476,12 @@ fn tray_tooltip(available: bool) -> &'static str {
     }
 }
 
-fn build_menu(
-    app: &AppHandle,
-    seconds: u64,
-    update_available: bool,
-) -> tauri::Result<Menu<tauri::Wry>> {
+/// 托盘只放「动作」：打开、截图子菜单、应用趋势、设置、退出。
+/// 主题、更新、截图参数都收进主窗口的设置中心，不再在托盘里各占一行。
+fn build_menu(app: &AppHandle, seconds: u64) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(app, "open", "打开 桌面脉搏", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 桌面脉搏", true, None::<&str>)?;
-    let capture = MenuItem::with_id(app, "capture", "截图工作台", true, None::<&str>)?;
+    let workbench = MenuItem::with_id(app, "capture", "截图工作台", true, None::<&str>)?;
     let quick = MenuItem::with_id(app, "quick-capture", "区域截图", true, None::<&str>)?;
     let delayed = MenuItem::with_id(
         app,
@@ -501,31 +490,10 @@ fn build_menu(
         true,
         None::<&str>,
     )?;
-    let update = MenuItem::with_id(
-        app,
-        "update",
-        update_label(update_available),
-        true,
-        None::<&str>,
-    )?;
+    let capture = Submenu::with_items(app, "截图", true, &[&quick, &delayed, &workbench])?;
     let trends = MenuItem::with_id(app, "trends", "应用趋势…", true, None::<&str>)?;
-    let theme = MenuItem::with_id(app, "theme", "主题…", true, None::<&str>)?;
-    let capture_settings =
-        MenuItem::with_id(app, "capture-settings", "截图设置…", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &open,
-            &update,
-            &theme,
-            &capture,
-            &quick,
-            &delayed,
-            &capture_settings,
-            &trends,
-            &quit,
-        ],
-    )?;
+    let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &capture, &trends, &settings, &quit])?;
     Ok(menu)
 }
 
@@ -536,7 +504,7 @@ static UPDATE_AVAILABLE: AtomicBool = AtomicBool::new(false);
 fn refresh_menu(app: &AppHandle) -> Result<(), String> {
     let seconds = MENU_SECONDS.load(Ordering::Relaxed);
     let available = UPDATE_AVAILABLE.load(Ordering::Relaxed);
-    let menu = build_menu(app, seconds, available).map_err(|error| error.to_string())?;
+    let menu = build_menu(app, seconds).map_err(|error| error.to_string())?;
     let tray = app.tray_by_id("status").ok_or("状态栏不可用")?;
     tray.set_menu(Some(menu))
         .map_err(|error| error.to_string())?;
@@ -550,7 +518,7 @@ pub fn refresh_capture_menu(app: &AppHandle, seconds: u64) -> Result<(), String>
     refresh_menu(app)
 }
 
-/// 前端检查到新版本后调用：改菜单文案与提示，不参与是否真的可更新的判断。
+/// 前端检查到新版本后调用：更新托盘提示与红点，不参与是否真的可更新的判断。
 #[tauri::command]
 pub fn set_update_available(app: AppHandle, available: bool) -> Result<(), String> {
     if UPDATE_AVAILABLE.swap(available, Ordering::Relaxed) == available {
@@ -575,7 +543,7 @@ pub fn open_trends(app: &AppHandle) {
 
 pub fn setup(app: &AppHandle, delay_seconds: u64) -> tauri::Result<()> {
     MENU_SECONDS.store(delay_seconds, Ordering::Relaxed);
-    let menu = build_menu(app, delay_seconds, false)?;
+    let menu = build_menu(app, delay_seconds)?;
     let tray = TrayIconBuilder::with_id("status");
     #[cfg(target_os = "macos")]
     let tray = tray.icon_templated(Image::from_bytes(include_bytes!("../../icons/tray.png"))?);
@@ -595,9 +563,7 @@ pub fn setup(app: &AppHandle, delay_seconds: u64) -> tauri::Result<()> {
             }
             "quick-capture" => crate::capture::quick_capture(app.clone(), false),
             "menu-capture" => crate::capture::quick_capture(app.clone(), true),
-            "update" => open_main_panel(app, "disklens-open-update"),
-            "theme" => open_main_panel(app, "disklens-open-theme"),
-            "capture-settings" => open_main_panel(app, "disklens-open-settings"),
+            "settings" => open_main_panel(app, "disklens-open-settings"),
             "trends" => open_main_panel(app, "disklens-open-trends"),
             "quit" => app.exit(0),
             _ => {}
@@ -664,8 +630,6 @@ mod tests {
 
     #[test]
     fn update_state_drives_tray_labels() {
-        assert_eq!(update_label(false), "更新…");
-        assert_eq!(update_label(true), "更新 · 有新版本…");
         assert_eq!(tray_tooltip(false), "桌面脉搏 状态");
         assert_eq!(tray_tooltip(true), "桌面脉搏 · 有新版本");
         assert_eq!(capture_seconds_label(5), "延时截图 · 5 秒");

@@ -57,9 +57,9 @@
 
 ### 3.1 面板形态
 
-在主窗口内新增 `ui/workspace/SettingsDialog.vue`，用原生 `<dialog>` 实现，和 `ThemeDialog.vue` 结构一致：
+在主窗口内新增设置面板，用原生 `<dialog>` 实现。该面板后来并入 `ui/workspace/SettingsCenter.vue`，截图相关设置放在「截图」分组，入口结构见 [托盘菜单与设置中心](TRAY-MENU.md)：
 
-- 两端托盘图标的右键菜单都提供「截图设置…」。点击后拉起主窗口并派发 `disklens-open-settings` 事件，由 `WorkspaceApp.vue` 打开对话框。macOS 主窗口也可用「设置 → 截图设置…」打开同一个对话框。菜单结构见 [托盘菜单与主窗口设置入口](TRAY-MENU.md)。
+- 托盘「设置…」、主窗口右上角齿轮与 `⌘,` / `Ctrl+,` 都拉起主窗口并派发 `disklens-open-settings` 事件，由 `WorkspaceApp.vue` 打开设置中心，「截图」分组里是快捷键、延时与输出。
 - 面板渲染在主窗口内，使用 `tauri.conf.json` 和 `vite.config.ts` 中已有的主窗口入口。
 
 ### 3.2 数据模型
