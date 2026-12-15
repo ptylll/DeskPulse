@@ -13,11 +13,16 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+pub mod artifacts;
 pub mod cache_rules;
 pub mod cleanup;
 pub mod guard;
+#[cfg(windows)]
+pub(crate) mod win;
 
-use cache_rules::{candidates, rule_candidates, RiskLevel, RuleGroup, RuleMeta, APPS, RULES};
+use cache_rules::{
+    app_candidates, is_running, rule_candidates, RiskLevel, Root, RuleGroup, RuleMeta, APPS, RULES,
+};
 
 /// 进度上报的最小间隔，避免遍历时把 IPC 打满。
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -274,13 +279,13 @@ fn device(_meta: &fs::Metadata) -> u64 {
 }
 
 #[cfg(windows)]
-fn is_reparse_point(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(meta: &fs::Metadata) -> bool {
     // Junctions and mount points are reparse points even if reported as directories.
     meta.file_attributes() & 0x400 != 0
 }
 
 #[cfg(unix)]
-fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(_meta: &fs::Metadata) -> bool {
     false
 }
 
@@ -807,7 +812,7 @@ pub struct Entry {
     #[serde(skip)]
     pub identity: String,
     #[serde(skip)]
-    cache_relative: Option<PathBuf>,
+    cache_target: Option<(Root, PathBuf)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -860,7 +865,7 @@ fn row(path: &Path, title: &str, usage: Usage, identity: String, directory: bool
             Completeness::Complete
         },
         identity,
-        cache_relative: None,
+        cache_target: None,
         app: None,
         group: None,
         cleanup: None,
@@ -876,9 +881,9 @@ fn node_row(node: &IndexNode) -> Entry {
         directory: node.directory,
         completeness: node.completeness,
         identity: fs::symlink_metadata(&node.path)
-            .map(|meta| directory_identity(&meta))
+            .map(|meta| directory_identity(Path::new(&node.path), &meta))
             .unwrap_or_default(),
-        cache_relative: None,
+        cache_target: None,
         app: None,
         group: None,
         cleanup: None,
@@ -933,27 +938,128 @@ pub fn disk_reported(
 }
 
 #[cfg(unix)]
-fn directory_identity(meta: &fs::Metadata) -> String {
+fn directory_identity(_path: &Path, meta: &fs::Metadata) -> String {
     format!("{}:{}", meta.dev(), meta.ino())
 }
 
 #[cfg(windows)]
-fn directory_identity(_: &fs::Metadata) -> String {
-    String::new()
+fn directory_identity(path: &Path, _meta: &fs::Metadata) -> String {
+    win::directory_identity(path).unwrap_or_default()
 }
 
-fn cache_path(home: &Path, relative: &Path) -> Option<(PathBuf, fs::Metadata)> {
-    let mut path = fs::canonicalize(home).ok()?;
-    path.parent()?;
+/// 扫描与清理共用的根目录解析结果。根目录只解析一次，之后的候选都在这些根下拼接。
+pub struct Roots {
+    home: PathBuf,
+    local_app_data: Option<PathBuf>,
+    roaming_app_data: Option<PathBuf>,
+    temp: Option<PathBuf>,
+}
+
+/// 统一路径写法：Windows 的 canonicalize 会带上 `\\?\` 前缀，界面和路径比较都用去掉前缀的形式。
+fn normalize(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest.to_string());
+        }
+    }
+    path
+}
+
+fn canonical_dir(path: PathBuf) -> Option<PathBuf> {
+    fs::canonicalize(path)
+        .ok()
+        .filter(|resolved| resolved.is_dir())
+        .map(normalize)
+}
+
+impl Roots {
+    pub fn resolve(home: &Path) -> Roots {
+        let env_dir = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        let home = canonical_dir(home.to_path_buf()).unwrap_or_else(|| home.to_path_buf());
+        // 环境变量在部分启动方式下会缺失（比如从服务或精简环境里拉起），按标准布局兜底。
+        let known_folder = |name: &str, relative: &str| {
+            env_dir(name)
+                .and_then(canonical_dir)
+                .or_else(|| canonical_dir(home.join(relative)))
+        };
+        Roots {
+            local_app_data: known_folder("LOCALAPPDATA", "AppData/Local"),
+            roaming_app_data: known_folder("APPDATA", "AppData/Roaming"),
+            temp: env_dir("TEMP")
+                .or_else(|| env_dir("TMP"))
+                .or_else(|| Some(std::env::temp_dir()))
+                .and_then(canonical_dir),
+            home,
+        }
+    }
+
+    /// 主目录，用于守卫的允许范围与受保护目录判断。
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// 测试用：根目录都指向夹具，不去读真实环境变量。
+    #[cfg(all(test, windows))]
+    pub fn for_test(home: &Path, local_app_data: Option<&Path>, temp: Option<&Path>) -> Roots {
+        Roots {
+            home: home.to_path_buf(),
+            local_app_data: local_app_data.map(Path::to_path_buf),
+            roaming_app_data: Some(home.join("AppData/Roaming")),
+            temp: temp.map(Path::to_path_buf),
+        }
+    }
+
+    /// 根目录的绝对路径，供目录枚举类功能复用（趋势测量等）。测试里走 `for_test` 夹具。
+    pub fn base_path(&self, root: Root) -> Option<&Path> {
+        self.base(root)
+    }
+
+    fn base(&self, root: Root) -> Option<&Path> {
+        let resolved = match root {
+            Root::Home => Some(self.home.as_path()),
+            Root::LocalAppData => self.local_app_data.as_deref(),
+            Root::RoamingAppData => self.roaming_app_data.as_deref(),
+            Root::Temp => self.temp.as_deref(),
+        };
+        resolved
+    }
+}
+
+/// 把「根 + 相对路径」解析成真实目录。逐段拒绝符号链接、重解析点与跨卷目录：
+/// 这些位置可能把清理目标指到用户数据或另一块磁盘。
+fn cache_path(roots: &Roots, root: Root, relative: &Path) -> Option<(PathBuf, fs::Metadata)> {
+    if relative.as_os_str().is_empty() {
+        return None;
+    }
+    let mut path = roots.base(root)?.to_path_buf();
     let mut meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_dir() || is_reparse_point(&meta) {
+        return None;
+    }
+    #[cfg(unix)]
     let root_device = device(&meta);
+    #[cfg(windows)]
+    let root_volume = win::volume_serial(&path);
     for part in relative.components() {
         let std::path::Component::Normal(part) = part else {
             return None;
         };
         path.push(part);
         meta = fs::symlink_metadata(&path).ok()?;
-        if !meta.is_dir() || is_reparse_point(&meta) || device(&meta) != root_device {
+        if !meta.is_dir() || is_reparse_point(&meta) {
+            return None;
+        }
+        #[cfg(unix)]
+        if device(&meta) != root_device {
+            return None;
+        }
+        #[cfg(windows)]
+        if win::volume_serial(&path) != root_volume {
             return None;
         }
     }
@@ -961,7 +1067,7 @@ fn cache_path(home: &Path, relative: &Path) -> Option<(PathBuf, fs::Metadata)> {
 }
 
 #[cfg(unix)]
-fn identity(meta: &fs::Metadata) -> String {
+fn identity(_path: &Path, meta: &fs::Metadata) -> String {
     format!(
         "{}:{}:{}:{}",
         meta.dev(),
@@ -972,14 +1078,13 @@ fn identity(meta: &fs::Metadata) -> String {
 }
 
 #[cfg(windows)]
-fn identity(_meta: &fs::Metadata) -> String {
-    // The Windows build rejects cleanup commands before any cache validation.
-    String::new()
+fn identity(path: &Path, _meta: &fs::Metadata) -> String {
+    win::directory_identity(path).unwrap_or_default()
 }
 
-fn profiles(home: &Path, relative: &Path) -> Vec<String> {
-    cache_path(home, relative)
-        .and_then(|(root, _)| open_dir(&root).ok())
+fn profiles(roots: &Roots, root: Root, relative: &Path) -> Vec<String> {
+    cache_path(roots, root, relative)
+        .and_then(|(path, _)| open_dir(&path).ok())
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
@@ -989,11 +1094,16 @@ fn profiles(home: &Path, relative: &Path) -> Vec<String> {
 }
 
 /// 目录型规则的子项枚举，供 rule_candidates 展开。
-fn children_of(home: &Path, relative: &Path) -> Vec<(String, bool)> {
-    let Some((root, _)) = cache_path(home, relative) else {
+fn children_of(roots: &Roots, root: Root, relative: &Path) -> Vec<(String, bool)> {
+    let resolved = if relative.as_os_str().is_empty() {
+        roots.base(root).map(PathBuf::from)
+    } else {
+        cache_path(roots, root, relative).map(|(path, _)| path)
+    };
+    let Some(path) = resolved else {
         return Vec::new();
     };
-    open_dir(&root)
+    open_dir(&path)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
@@ -1003,6 +1113,19 @@ fn children_of(home: &Path, relative: &Path) -> Vec<(String, bool)> {
             Some((name, is_dir))
         })
         .collect()
+}
+
+#[cfg(all(test, windows))]
+/// 用夹具根目录扫描缓存；应用内走 `caches_reported` 版本。
+pub fn caches_with_roots(roots: &Roots, cancelled: &AtomicBool, running: &str) -> Scan {
+    scan_caches_reported(
+        roots,
+        cancelled,
+        running,
+        None,
+        &HashMap::new(),
+        &mut Tracker::idle(),
+    )
 }
 
 #[cfg(test)]
@@ -1025,7 +1148,14 @@ pub fn caches_reported(
     last_sizes: &HashMap<String, u64>,
     tracker: &mut Tracker,
 ) -> Scan {
-    scan_caches_reported(home, cancelled, running, None, last_sizes, tracker)
+    scan_caches_reported(
+        &Roots::resolve(home),
+        cancelled,
+        running,
+        None,
+        last_sizes,
+        tracker,
+    )
 }
 
 pub fn related_caches(
@@ -1050,16 +1180,17 @@ pub fn related_caches_reported(
     let path = Path::new(&selected.path);
     let changed = "所选目录已变化，请重新扫描磁盘";
     let meta = fs::symlink_metadata(path).map_err(|_| changed)?;
-    if !selected.directory || !meta.is_dir() || directory_identity(&meta) != selected.identity {
+    if !selected.directory || !meta.is_dir() || directory_identity(path, &meta) != selected.identity
+    {
         return Err(changed.into());
     }
-    let scope = fs::canonicalize(path).map_err(|_| changed)?;
+    let scope = normalize(fs::canonicalize(path).map_err(|_| changed)?);
     let resolved = fs::symlink_metadata(&scope).map_err(|_| changed)?;
-    if directory_identity(&resolved) != selected.identity {
+    if directory_identity(&scope, &resolved) != selected.identity {
         return Err(changed.into());
     }
     Ok(scan_caches_reported(
-        home,
+        &Roots::resolve(home),
         cancelled,
         running,
         Some(&scope),
@@ -1078,6 +1209,7 @@ fn reappearance(path: &str, size: u64, last_sizes: &HashMap<String, u64>) -> (bo
 struct CacheHit<'a> {
     path: &'a Path,
     meta: &'a fs::Metadata,
+    root: Root,
     relative: PathBuf,
     kind: String,
     app: &'static str,
@@ -1091,7 +1223,7 @@ fn cache_entry(
     cancelled: &AtomicBool,
     last_sizes: &HashMap<String, u64>,
     tracker: &mut Tracker,
-) -> (Entry, u64) {
+) -> (Entry, u64, u64) {
     let usage = walk(
         hit.path,
         device(hit.meta),
@@ -1101,10 +1233,16 @@ fn cache_entry(
     );
     let (reappeared, last_size) =
         reappearance(&hit.path.to_string_lossy(), usage.bytes, last_sizes);
-    let mut entry = row(hit.path, &hit.kind, usage, identity(hit.meta), true);
+    let mut entry = row(
+        hit.path,
+        &hit.kind,
+        usage,
+        identity(hit.path, hit.meta),
+        true,
+    );
     entry.app = Some(hit.app.to_owned());
     entry.group = Some(hit.meta_rule.group);
-    entry.cache_relative = Some(hit.relative);
+    entry.cache_target = Some((hit.root, hit.relative));
     let blocked = if hit.in_use {
         Some("应用正在运行，请退出后重新扫描".to_owned())
     } else if usage.skipped > 0 {
@@ -1119,11 +1257,11 @@ fn cache_entry(
         reappeared,
         last_size,
     });
-    (entry, usage.skipped)
+    (entry, usage.skipped, usage.bytes)
 }
 
 fn scan_caches_reported(
-    home: &Path,
+    roots: &Roots,
     cancelled: &AtomicBool,
     running: &str,
     scope: Option<&Path>,
@@ -1145,7 +1283,7 @@ fn scan_caches_reported(
             if cancelled.load(Ordering::Relaxed) {
                 break;
             }
-            let Some((path, meta)) = cache_path(home, &candidate.relative) else {
+            let Some((path, meta)) = cache_path(roots, candidate.root, &candidate.relative) else {
                 continue;
             };
             if scope.is_some_and(|scope| !path.starts_with(scope)) {
@@ -1154,10 +1292,11 @@ fn scan_caches_reported(
             if !seen.insert(path.clone()) {
                 continue;
             }
-            let (entry, missed) = cache_entry(
+            let (entry, missed, bytes) = cache_entry(
                 CacheHit {
                     path: &path,
                     meta: &meta,
+                    root: candidate.root,
                     relative: candidate.relative.clone(),
                     kind: candidate.kind.clone(),
                     app,
@@ -1170,6 +1309,10 @@ fn scan_caches_reported(
                 tracker,
             );
             skipped += missed;
+            // 空缓存没有可清理的内容，不占列表位置（临时目录这类规则会有大量空目录）。
+            if bytes == 0 && missed == 0 {
+                continue;
+            }
             rows.push(entry);
             count += 1;
         }
@@ -1180,10 +1323,10 @@ fn scan_caches_reported(
         if cancelled.load(Ordering::Relaxed) {
             break;
         }
-        let in_use = cache_rules::is_running(rule.meta.name, running);
+        let in_use = is_running(rule.meta.name, running);
         let count = collect(
             rule.meta.name,
-            candidates(rule, |root| profiles(home, root)),
+            app_candidates(rule, |root, relative| profiles(roots, root, relative)),
             in_use,
             &mut rows,
             tracker,
@@ -1197,10 +1340,10 @@ fn scan_caches_reported(
         if cancelled.load(Ordering::Relaxed) {
             break;
         }
-        let in_use = cache_rules::is_running(rule.meta.name, running);
+        let in_use = is_running(rule.meta.name, running);
         let count = collect(
             rule.meta.name,
-            rule_candidates(rule, |relative| children_of(home, relative)),
+            rule_candidates(rule, |root, relative| children_of(roots, root, relative)),
             in_use,
             &mut rows,
             tracker,
@@ -1215,7 +1358,7 @@ fn scan_caches_reported(
     tracker.aggregate();
     rows.sort_by(|a, b| a.app.cmp(&b.app).then_with(|| a.path.cmp(&b.path)));
     Scan {
-        path: scope.unwrap_or(home).to_string_lossy().into_owned(),
+        path: scope.unwrap_or(&roots.home).to_string_lossy().into_owned(),
         rows,
         skipped,
         cache_apps,
@@ -1225,13 +1368,17 @@ fn scan_caches_reported(
     }
 }
 
-pub fn validates(home: &Path, entry: &Entry) -> bool {
+/// 用已解析的根复核目录身份：路径仍是同一个缓存，且目录没有被重建。
+pub fn validates_with(roots: &Roots, entry: &Entry) -> bool {
+    if entry.identity.is_empty() {
+        return false;
+    }
     entry
-        .cache_relative
-        .as_deref()
-        .and_then(|relative| cache_path(home, relative))
+        .cache_target
+        .as_ref()
+        .and_then(|(root, relative)| cache_path(roots, *root, relative))
         .is_some_and(|(expected, meta)| {
-            expected == Path::new(&entry.path) && identity(&meta) == entry.identity
+            expected == Path::new(&entry.path) && identity(&expected, &meta) == entry.identity
         })
 }
 
@@ -1239,7 +1386,7 @@ pub fn cache_in_use(entry: &Entry, running: &str) -> bool {
     entry
         .app
         .as_deref()
-        .is_some_and(|app| cache_rules::is_running(app, running))
+        .is_some_and(|app| is_running(app, running))
 }
 
 /// 统计单个目录的当前大小与跳过项数，供自定义目录的计划与执行使用。
@@ -1301,8 +1448,9 @@ pub fn type_shares(types: &[(&'static str, u64)]) -> Vec<TypeShare> {
     shares
 }
 
+/// 正在运行的应用清单。macOS 取 bundle id，Windows 取进程名，两者都用换行分隔。
 #[cfg(target_os = "macos")]
-pub fn running_bundle_ids() -> Result<String, String> {
+pub fn running_apps() -> Result<String, String> {
     use std::ffi::{c_char, CStr};
 
     extern "C" {
@@ -1322,8 +1470,26 @@ pub fn running_bundle_ids() -> Result<String, String> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn running_bundle_ids() -> Result<String, String> {
+/// Windows 用与状态页同源的 `sysinfo` 读取进程名（如 `chrome.exe`）。
+#[cfg(windows)]
+pub fn running_apps() -> Result<String, String> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    Ok(system
+        .processes()
+        .values()
+        .map(|process| process.name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        ))
+}
+
+#[cfg(all(not(target_os = "macos"), not(windows)))]
+pub fn running_apps() -> Result<String, String> {
     Ok(String::new())
 }
 
@@ -1678,6 +1844,162 @@ mod tests {
         let sum: f64 = shares.iter().map(|share| share.share).sum();
         assert!((sum - 100.0).abs() < 0.001, "占比合计应为 100，实际 {sum}");
         assert_eq!(shares[0].category, "图片", "按大小降序");
+    }
+
+    /// Windows 夹具：把「主目录」放在临时目录里，本地应用数据与临时目录也指过去。
+    #[cfg(windows)]
+    fn app_data_roots() -> (tempfile::TempDir, PathBuf, PathBuf, Roots) {
+        let temp = tempfile::tempdir().expect("创建临时目录");
+        let home = fs::canonicalize(temp.path()).expect("解析临时目录");
+        let local = home.join("AppData/Local");
+        let user_temp = local.join("Temp");
+        for relative in [
+            "AppData/Local/Google/Chrome/User Data/Default/Cache",
+            "AppData/Local/npm-cache/_cacache",
+            "AppData/Roaming/Code/Cache",
+            "AppData/Local/CrashDumps",
+            "AppData/Local/Temp/stale",
+            "Documents",
+        ] {
+            fs::create_dir_all(home.join(relative)).expect("创建夹具目录");
+        }
+        fs::write(
+            home.join("AppData/Local/Google/Chrome/User Data/Default/Cache/data"),
+            b"chrome",
+        )
+        .expect("写入夹具文件");
+        fs::write(home.join("AppData/Local/npm-cache/_cacache/index"), b"npm")
+            .expect("写入夹具文件");
+        fs::write(home.join("AppData/Roaming/Code/Cache/data"), b"code").expect("写入夹具文件");
+        fs::write(home.join("AppData/Local/CrashDumps/app.dmp"), b"dump").expect("写入夹具文件");
+        fs::write(user_temp.join("stale/data.bin"), b"temp").expect("写入夹具文件");
+        let roots = Roots::for_test(&home, Some(&local), Some(&user_temp));
+        (temp, home, local, roots)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cache_scan_resolves_app_data_roots_and_flags_running_apps() {
+        let (_temp, home, local, roots) = app_data_roots();
+        let report = scan_caches_reported(
+            &roots,
+            &AtomicBool::new(false),
+            "chrome.exe\ncode.exe",
+            None,
+            &HashMap::new(),
+            &mut Tracker::idle(),
+        );
+        let rows = &report.rows;
+        let chrome = rows
+            .iter()
+            .find(|row| row.path.ends_with(r"Default\Cache"))
+            .expect("Chrome 缓存应被扫到");
+        assert!(
+            chrome.cleanup.as_ref().unwrap().blocked.is_some(),
+            "Chrome 正在运行"
+        );
+        let npm = rows
+            .iter()
+            .find(|row| row.path.ends_with("_cacache"))
+            .expect("npm 缓存应被扫到");
+        assert_eq!(npm.cleanup.as_ref().unwrap().risk, RiskLevel::Safe);
+        assert!(npm.cleanup.as_ref().unwrap().blocked.is_none());
+        let code = rows
+            .iter()
+            .find(|row| row.path.ends_with(r"Code\Cache"))
+            .expect("VS Code 缓存应被扫到");
+        assert!(
+            code.cleanup.as_ref().unwrap().blocked.is_some(),
+            "VS Code 正在运行"
+        );
+        let crash = rows
+            .iter()
+            .find(|row| row.path.ends_with("CrashDumps"))
+            .expect("崩溃转储应被扫到");
+        assert_eq!(crash.cleanup.as_ref().unwrap().risk, RiskLevel::Safe);
+        let stale = rows
+            .iter()
+            .find(|row| row.path.ends_with(r"Temp\stale"))
+            .expect("临时目录的子项应被扫到");
+        assert_eq!(
+            stale.cleanup.as_ref().unwrap().risk,
+            RiskLevel::NeedsRebuild
+        );
+        assert!(
+            rows.iter().all(|row| !row.path.contains("Documents")),
+            "文档目录不在规则范围内"
+        );
+        assert!(local.is_dir());
+        let _ = home;
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn validates_rejects_a_replaced_cache_directory() {
+        let (_temp, _home, _local, roots) = app_data_roots();
+        let report = scan_caches_reported(
+            &roots,
+            &AtomicBool::new(false),
+            "",
+            None,
+            &HashMap::new(),
+            &mut Tracker::idle(),
+        );
+        let npm = report
+            .rows
+            .iter()
+            .find(|row| row.path.ends_with("_cacache"))
+            .expect("npm 缓存应被扫到")
+            .clone();
+        assert!(validates_with(&roots, &npm), "未变化的目录应通过复核");
+        let path = PathBuf::from(&npm.path);
+        fs::remove_dir_all(&path).expect("删除夹具目录");
+        fs::create_dir_all(&path).expect("重建夹具目录");
+        assert!(
+            !validates_with(&roots, &npm),
+            "重建后的目录身份不同，复核应失败"
+        );
+    }
+
+    /// 手动验证用：扫描真实 Windows 主目录，核对规则命中的目录与大小是否合理。
+    /// 运行：cargo test --bin disklens real_windows_cache -- --ignored --nocapture
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "手动验证：扫描真实 Windows 缓存目录"]
+    fn real_windows_cache_scan_lists_known_apps() {
+        let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let running = running_apps().unwrap_or_default();
+        let mut tracker = Tracker::idle();
+        let report = caches_reported(
+            &home,
+            &AtomicBool::new(false),
+            &running,
+            &HashMap::new(),
+            &mut tracker,
+        );
+        println!(
+            "扫描 {} 行，命中应用 {} 个，用时 {:?}",
+            report.rows.len(),
+            report.cache_apps.len(),
+            started.elapsed()
+        );
+        for app in &report.cache_apps {
+            println!("APP {} · {} 项", app.name, app.candidates);
+        }
+        for row in &report.rows {
+            println!(
+                "ROW {} | {} | {} | {:?}",
+                row.app.as_deref().unwrap_or("-"),
+                row.path,
+                row.bytes,
+                row.cleanup
+                    .as_ref()
+                    .and_then(|cleanup| cleanup.blocked.clone())
+            );
+        }
     }
 
     #[test]

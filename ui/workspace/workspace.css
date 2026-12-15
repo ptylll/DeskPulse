@@ -20,25 +20,38 @@
 @keyframes update-dot-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(.82); } }
 @media (prefers-reduced-motion: reduce) { .update-dot { animation: none; } }
 main { display: grid; grid-template-columns: 220px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: 0; }
-aside { min-height: 0; background: var(--sidebar); display: grid; grid-template-rows: auto minmax(0, 1fr); border-right: 1px solid var(--line); }
+aside { min-height: 0; background: var(--sidebar); display: grid; grid-template-rows: auto minmax(0, 1fr); border-right: 1px solid var(--line); backdrop-filter: var(--panel-blur); }
 .summary { padding: 23px 19px 19px; display: grid; gap: 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: var(--text-sm); }
-.summary strong { color: var(--text); font-size: var(--text-hero); font-variant-numeric: tabular-nums; }
+.summary strong { color: var(--text); font-size: var(--text-hero); font-family: var(--num-font); font-variant-numeric: tabular-nums; }
 .entries { overflow: auto; padding: 8px 9px; }
 .entry { display: grid; gap: 4px; width: 100%; text-align: left; background: transparent; border-color: transparent; padding: 9px; }
-.entry[aria-pressed="true"] { background: var(--selected); border-color: var(--strong-line); }
+.entry[aria-pressed="true"] { background: var(--selected); border-color: var(--line-strong); box-shadow: var(--glow); }
 .entry span { text-overflow: ellipsis; overflow: hidden; }
 .entry small { color: var(--muted); font-variant-numeric: tabular-nums; }
 .main-panel { min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; padding: 16px; gap: 12px; }
 .toolbar, footer { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .path, #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 #status { font-size: var(--text-sm); }
-.map { position: relative; overflow: hidden; background: var(--input); border: 1px solid var(--line); border-radius: 13px; }
+.map {
+  position: relative; overflow: hidden; background-color: var(--input);
+  background-image: var(--page-deco); background-size: var(--page-deco-size);
+  border: 1px solid var(--line); border-radius: var(--panel-radius);
+}
+/* 极光岩板这类配色会在面板边缘描一圈渐变发丝线，默认 --ring-sheen 为 none。 */
+.map::after {
+  content: ""; position: absolute; inset: 0; z-index: 3; pointer-events: none;
+  border-radius: inherit; padding: 1px; background: var(--ring-sheen);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
 .empty { margin: 0; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 .tile { color: var(--text); position: absolute; display: grid; align-content: center; justify-items: center; gap: 6px; min-width: 0; padding: 4px; overflow: hidden; border: 0; border-radius: 9px; }
-.tile[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+.tile[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent), var(--glow); }
 .tile span, .tile small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .tile span { font-weight: 650; }
-.tile small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.tile small { color: var(--muted); font-family: var(--num-font); font-variant-numeric: tabular-nums; }
 
 body.main-window {
   grid-template-rows: 66px auto minmax(0, 1fr);
@@ -161,3 +174,19 @@ nav button[data-scanning]::before {
 .large-reveal { flex: none; min-height: var(--control-h-xs); padding: 0 var(--control-pad-x-xs); font-size: var(--text-xs); }
 .confirm-list { max-height: 40vh; overflow: auto; margin: 8px 0; padding-left: 20px; font-size: var(--text-sm); }
 .confirm-list li { padding: 2px 0; word-break: break-all; }
+
+/* 构建产物盘点：只读列表，工具栏与按钮沿用大文件的样式。 */
+.artifact-panel { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.artifact-panel .large-toolbar { flex: none; }
+.artifact-panel .large-count { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-panel .panel-list { position: static; flex: 1 1 auto; min-height: 0; }
+.artifact-panel .panel-note { flex: none; border-top: 1px solid var(--line); }
+.artifact-row { cursor: default; }
+.artifact-row:hover { background: transparent; }
+/* 项目名与项目路径分两行，判定依据单独一列，避免项目路径被截掉。 */
+.artifact-main { display: flex; flex-direction: column; gap: 2px; flex: 1 1 34%; min-width: 0; font-weight: 400; }
+.artifact-main strong { font-size: var(--text-sm); font-weight: 600; }
+.artifact-main small { color: var(--muted); font-size: var(--text-xs); }
+.artifact-evidence { flex: 0 0 auto; max-width: 22%; }
+.artifact-age { flex: 0 0 auto; max-width: 26%; }
+.aside-note { margin-top: auto; }

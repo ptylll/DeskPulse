@@ -57,6 +57,17 @@
   --control-pad-x-xs: 6px;
   --control-font: 13px;
   --control-font-sm: 12px;
+
+  /* 材质层：默认值与现有观感一致，新配色只改这几个开关就能换质感。 */
+  --panel-radius: 13px;
+  --line-strong: var(--selected);
+  --glow: none;
+  --chip: var(--selected);
+  --panel-blur: none;
+  --num-font: inherit;
+  --page-deco: none;
+  --page-deco-size: auto;
+  --ring-sheen: none;
 }
 
 :root[data-theme="light"] {
@@ -75,6 +86,12 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; height: 100vh; display: grid; grid-template-rows: 75px minmax(0, 1fr); }
+/* 底纹只铺在会露出背景的窗口上；覆盖层与贴图窗口必须保持干净。 */
+body.main-window, body.capture-workbench {
+  background-image: var(--page-deco);
+  background-size: var(--page-deco-size);
+  background-attachment: fixed;
+}
 button {
   appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: var(--control-h); padding: 0 var(--control-pad-x);
@@ -109,12 +126,15 @@ button:hover:not(:disabled) { filter: brightness(1.17); }
 :root[data-theme="light"] button:hover:not(:disabled) { filter: brightness(.96); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button:disabled { opacity: .42; cursor: default; }
-button.primary { background: var(--accent); color: var(--on-accent); font-weight: 650; }
+button.primary { background: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: var(--glow); }
 button.danger { color: var(--danger-text); border-color: var(--danger-line); background: var(--danger-bg); }
-nav { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--nav); }
+nav { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: calc(var(--control-radius) + 2px); background: var(--nav); backdrop-filter: var(--panel-blur); }
 nav button { padding-inline: 16px; background: transparent; color: var(--muted); border-color: transparent; }
-nav button[aria-pressed="true"] { color: var(--accent); background: var(--selected); }
-dialog { width: min(460px, 90vw); border: 1px solid var(--line); border-radius: 14px; padding: 22px; background: var(--button); color: inherit; }
+nav button[aria-pressed="true"] { color: var(--accent); background: var(--selected); border-color: var(--line-strong); box-shadow: var(--glow); }
+dialog {
+  width: min(460px, 90vw); border: 1px solid var(--line); border-radius: calc(var(--panel-radius) + 1px);
+  padding: 22px; background: var(--button); color: inherit; backdrop-filter: var(--panel-blur);
+}
 dialog::backdrop { background: #0008; }
 dialog h2 { margin-top: 0; font-size: var(--text-lg); }
 dialog p { overflow-wrap: anywhere; color: var(--muted); }

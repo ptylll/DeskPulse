@@ -123,7 +123,7 @@ void dl_clear_capture_hotkey(void);
 2. **延时截图**：`启用延时` 开关（决定工作台默认勾选）+ 秒数输入 1–10；提示托盘「延时截图」菜单项会显示当前秒数。
 3. **入口**：只读列出五个入口及说明，帮助用户知道改完之后去哪里用。
 
-`WorkspaceApp.vue`：加「设置」按钮、`SettingsDialog`、`disklens-open-settings` 监听；「截图」按钮 `title` 用当前快捷键文案。
+`WorkspaceApp.vue`：加「设置」按钮、`SettingsDialog`、`disklens-open-settings` 监听；「截图」按钮 `title` 用当前快捷键文案。Windows 没有 macOS 的下拉菜单，右上角直接放「设置」按钮打开同一个面板，macOS 仍走「设置」下拉。两端都监听 `keydown`，`⌘,` / `Ctrl+,` 打开面板；`SettingsDialog.open()` 在已打开时直接返回，托盘事件与快捷键叠加不会重复 `showModal`。
 
 `MonitorApp.vue`：`open-capture` 的 `title` 用当前快捷键文案。
 
@@ -163,6 +163,8 @@ void dl_clear_capture_hotkey(void);
 | 只有修饰键 / 不支持的键 | 录入阶段拒绝，提示「请再按一个字母、数字或功能键」 |
 | 快捷键关闭 | 原生注销；入口文案显示「已关闭」，其余入口不受影响 |
 | 配置文件损坏 | 读取失败回落默认值，下次保存时覆盖 |
+| 浏览器预览没有 Tauri | `ui/shared/tauri.ts` 的 `invoke` / `listen` 在缺少 `__TAURI__` 时返回失败的 Promise，面板回落到默认值并在状态行提示，`onMounted` 里的其他监听不会被同步异常中断 |
+| 面板已打开时再触发入口 | 快捷键或托盘事件只复用现有面板，不会重复 `showModal` |
 | Windows | 快捷键、延时与截图入口都可用：快捷键走 `RegisterHotKey`，抓屏走 GDI；窗口截图、系统框选与 OCR 仍仅 macOS，工作台按 `capture_features` 隐藏这些按钮 |
 | 多窗口文案不同步 | 设置本体存在 Rust；保存后通过 `disklens.capture-settings-rev` 触发各窗口重新读取，主窗口、菜单栏弹窗与截图工作台在挂载、窗口获焦时也会刷新 |
 | 延时值越界 | 后端夹到 1–10，前端输入同样限制 |
@@ -175,14 +177,15 @@ void dl_clear_capture_hotkey(void);
 2. `npm run ui:build` 通过，`ui-dist` 正常生成五个入口。
 3. `cargo fmt --check` 通过，`cargo check` 通过（无警告）。
 4. 浏览器预览设置面板：分区排版、录制态（`请按下新的组合键…`、按钮切换为「取消」）、空按键提示均符合预期。
-5. Windows 单元测试：GDI 抓屏尺寸等于 `capture_display_size`、固定区域裁剪、PNG 往返、热键注册与注销、默认组合映射。
+5. 浏览器预览下右上角「设置」按钮与 `Ctrl+,` 都能打开面板，已打开时重复触发不报错，录制态优先吞掉按键。
+6. Windows 单元测试：GDI 抓屏尺寸等于 `capture_display_size`、固定区域裁剪、PNG 往返、热键注册与注销、默认组合映射。
 
 待 macOS 真机确认：
 
 1. 改快捷键后立即生效，重启后保留；关闭快捷键后原组合不再触发，其他入口仍可用。
 2. 组合被占用时回滚到上一次可用组合并提示。
 3. 延时改为 5 秒后，工作台复选框与托盘菜单文案一致，实际等待 5 秒。
-4. 托盘「截图设置…」能拉起主窗口并打开面板。
+4. 托盘「截图设置…」能拉起主窗口并打开面板，`⌘,` 也能打开且不与录制态抢按键。
 
 ## 7. 实施清单
 
@@ -194,6 +197,7 @@ void dl_clear_capture_hotkey(void);
 - [x] `src-tauri/src/main.rs`：注册状态与命令、启动顺序（设置先于托盘菜单）
 - [x] `ui/shared/capture-settings.ts`、`ui/workspace/SettingsDialog.vue`
 - [x] 主窗口、菜单栏弹窗、截图工作台文案联动
+- [x] Windows 主窗口「设置」按钮与 `⌘,` / `Ctrl+,` 键盘入口
 - [x] 托盘右键菜单提供截图设置，macOS 主窗口的「设置」下拉也能打开同一面板
 - [x] AGENT.md 源码入口与验证章节补充
 - [ ] macOS 真机验证快捷键注册、延时等待与托盘菜单

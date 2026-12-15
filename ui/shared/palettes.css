@@ -142,3 +142,273 @@
   --tile-4: #e9e4d9;
   --tile-5: #dce7ed;
 }
+
+/* ============================================================
+   科技感四套配色：深夜霓虹 / 玻璃偏振 / 终端仪表 / 极光岩板
+   颜色写在裸 [data-palette] 上（主题面板的色卡 span 也带这个属性）；
+   材质开关写在 :root[data-palette] 上，才能压过 style.css 里 :root 的默认值。
+   ============================================================ */
+
+[data-palette="neon"] {
+  --page: #090c11;
+  --panel: #10161f;
+  --sidebar: #0b1119;
+  --line: #1d2b3a;
+  --text: #e9f5ff;
+  --muted: #7d92a9;
+  --accent: #3ed8ff;
+  --selected: #102e3d;
+  --on-accent: #041018;
+  --tile-1: #0f3145;
+  --tile-2: #101f2e;
+  --tile-3: #142a3d;
+  --tile-4: #1a2334;
+  --tile-5: #0e2f3c;
+  --capture-guide: #7ee8ff;
+}
+
+:root[data-palette="neon"] {
+  /* 材质开关：specificity 要压过 style.css 的 :root */
+  --line-strong: #2b4256;
+  --glow: 0 0 0 1px #3ed8ff57, 0 0 18px #3ed8ff29;
+  --chip: #3ed8ff1a;
+  --page-deco:
+    linear-gradient(#3ed8ff0e 1px, transparent 1px),
+    linear-gradient(90deg, #3ed8ff0e 1px, transparent 1px);
+  --page-deco-size: 100% 32px, 32px 100%;
+  --num-font: "SF Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+}
+
+:root[data-theme="light"][data-palette="neon"],
+:root[data-theme="light"] [data-palette="neon"] {
+  --page: #f2f6fa;
+  --panel: #ffffff;
+  --sidebar: #eaf1f7;
+  --line: #d2dee9;
+  --text: #0a1622;
+  --muted: #55687c;
+  --accent: #0d7d9f;
+  --selected: #d9edf5;
+  --on-accent: #ffffff;
+  --tile-1: #d7ecf5;
+  --tile-2: #e6eef4;
+  --tile-3: #dceaf3;
+  --tile-4: #e9ecf2;
+  --tile-5: #d4e8f0;
+  --capture-guide: #0d7d9f;
+}
+
+:root[data-theme="light"][data-palette="neon"] {
+  /* 材质开关：specificity 要压过 style.css 的 :root */
+  --line-strong: #b3c6d6;
+  --glow: 0 0 0 1px #0d7d9f47, 0 0 14px #0d7d9f1a;
+  --chip: #0d7d9f17;
+  --page-deco:
+    linear-gradient(#0d7d9f08 1px, transparent 1px),
+    linear-gradient(90deg, #0d7d9f08 1px, transparent 1px);
+  --page-deco-size: 100% 32px, 32px 100%;
+  --num-font: "SF Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+}
+
+[data-palette="glass"] {
+  --page: #0b0f16;
+  --panel: #1e2534a3;
+  --sidebar: #141a26a3;
+  --line: #ffffff1c;
+  --text: #eef3fb;
+  --muted: #9dabc0;
+  --accent: #8fb8ff;
+  --selected: #8fb8ff29;
+  --on-accent: #0a1224;
+  --tile-1: #8fb8ff38;
+  --tile-2: #d6beff29;
+  --tile-3: #8cdcff24;
+  --tile-4: #ffbedc1f;
+  --tile-5: #b4d2ff2e;
+  --capture-guide: #bcd4ff;
+}
+
+:root[data-palette="glass"] {
+  /* 材质开关：specificity 要压过 style.css 的 :root */
+  --line-strong: #ffffff38;
+  --panel-radius: 16px;
+  --glow: 0 0 0 1px #ffffff24, 0 8px 26px -12px #8fb8ff73;
+  --chip: #ffffff1a;
+  --panel-blur: blur(26px) saturate(150%);
+  --page-deco:
+    radial-gradient(60% 50% at 12% 0%, #7a8cff4d, transparent 60%),
+    radial-gradient(52% 46% at 88% 6%, #ff96cd3d, transparent 62%),
+    radial-gradient(60% 60% at 50% 100%, #50dcf033, transparent 60%);
+  --page-deco-size: auto, auto, auto;
+}
+
+:root[data-theme="light"][data-palette="glass"],
+:root[data-theme="light"] [data-palette="glass"] {
+  --page: #e9eff7;
+  --panel: #ffffffb8;
+  --sidebar: #ffffff75;
+  --line: #0c16281a;
+  --text: #101725;
+  --muted: #5b6b82;
+  --accent: #2b68dd;
+  --selected: #2b68dd1f;
+  --on-accent: #ffffff;
+  --tile-1: #2b68dd29;
+  --tile-2: #7e5ce221;
+  --tile-3: #2ba0c821;
+  --tile-4: #e27aaa1c;
+  --tile-5: #5a82dc21;
+  --capture-guide: #2b68dd;
+}
+
+:root[data-theme="light"][data-palette="glass"] {
+  /* 材质开关：specificity 要压过 style.css 的 :root */
+  --line-strong: #0c162833;
+  --panel-radius: 16px;
+  --glow: 0 0 0 1px #ffffffb3, 0 8px 24px -12px #1e40824d;
+  --chip: #0c16280f;
+  --panel-blur: blur(26px) saturate(150%);
+  --page-deco:
+    radial-gradient(60% 50% at 12% 0%, #7896ff47, transparent 60%),
+    radial-gradient(52% 46% at 88% 6%, #ffaad242, transparent 62%);
+  --page-deco-size: auto, auto;
+}
+
+[data-palette="mint"] {
+  --page: #07110c;
+  --panel: #0a1812;
+  --sidebar: #081310;
+  --line: #17352a;
+  --text: #dcf6e8;
+  --muted: #78a08c;
+  --accent: #3ff0a4;
+  --selected: #123527;
+  --on-accent: #04150c;
+  --tile-1: #0f3a2a;
+  --tile-2: #0d2419;
+  --tile-3: #0f2f26;
+  --tile-4: #123024;
+  --tile-5: #0c2b21;
+  --capture-guide: #8dffcf;
+}
+
+:root[data-palette="mint"] {
+  /* 材质开关：specificity 要压过 style.css 的 :root */
+  --line-strong: #245541;
+  --panel-radius: 7px;
+  --glow: 0 0 0 1px #3ff0a44d, 0 0 16px #3ff0a424;
+  --chip: #3ff0a41a;
+  --page-deco:
+    repeating-linear-gradient(0deg, #3ff0a40a 0 1px, transparent 1px 4px);
+  --page-deco-size: auto;
+  --num-font: "SF Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+}
+
+:root[data-theme="light"][data-palette="mint"],
+:root[data-theme="light"] [data-palette="mint"] {
+  --page: #f0f7f2;
+  --panel: #ffffff;
+  --sidebar: #e9f4ed;
+  --line: #c9dfd1;
+  --text: #08180f;
+  --muted: #4f6c5c;
+  --accent: #0b8a5c;
+  --selected: #d6ece0;
+  --on-accent: #ffffff;
+  --tile-1: #d2ebdd;
+  --tile-2: #e4f0e8;
+  --tile-3: #dcf0e6;
+  --tile-4: #e7efe9;
+  --tile-5: #d8ece2;
+  --capture-guide: #0b8a5c;
+}
+
+:root[data-theme="light"][data-palette="mint"] {
+  /* 材质开关：specificity 要压过 style.css 的 :root */
+  --line-strong: #a3c6b1;
+  --panel-radius: 7px;
+  --glow: 0 0 0 1px #0b8a5c42, 0 0 12px #0b8a5c14;
+  --chip: #0b8a5c14;
+  --page-deco:
+    repeating-linear-gradient(0deg, #0b8a5c06 0 1px, transparent 1px 4px);
+  --page-deco-size: auto;
+  --num-font: "SF Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+}
+
+[data-palette="aurora"] {
+  --page: #0d0f13;
+  --panel: #15181e;
+  --sidebar: #111419;
+  --line: #272c35;
+  --text: #f2f4f8;
+  --muted: #98a1b0;
+  --accent: #b79bff;
+  --selected: #2a2440;
+  --on-accent: #12081f;
+  --tile-1: #262a3d;
+  --tile-2: #1e2029;
+  --tile-3: #1f2734;
+  --tile-4: #2a232f;
+  --tile-5: #1c2533;
+  --capture-guide: #d6c4ff;
+}
+
+:root[data-palette="aurora"] {
+  /* 材质开关：specificity 要压过 style.css 的 :root */
+  --line-strong: #3a4150;
+  --panel-radius: 14px;
+  --glow: 0 0 0 1px #b79bff42, 0 0 20px #8c6eff29;
+  --chip: #b79bff1f;
+  --ring-sheen: conic-gradient(from 210deg at 32% 8%,
+    #6a4ad6d9, #3f9be08c 20%, #ffffff00 40%, #ffffff00 62%, #e0629eb3 82%, #6a4ad6d9);
+  --page-deco:
+    radial-gradient(55% 40% at 8% 0%, #8c6eff33, transparent 65%),
+    radial-gradient(45% 40% at 92% 4%, #ff78b41f, transparent 62%),
+    radial-gradient(50% 40% at 60% 100%, #3cbedc1f, transparent 62%);
+  --page-deco-size: auto, auto, auto;
+  --num-font: "SF Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+}
+
+:root[data-theme="light"][data-palette="aurora"],
+:root[data-theme="light"] [data-palette="aurora"] {
+  --page: #f3f4f7;
+  --panel: #ffffff;
+  --sidebar: #eef0f4;
+  --line: #dbdfe7;
+  --text: #12151b;
+  --muted: #57606f;
+  --accent: #6a4ad6;
+  --selected: #e6e0fb;
+  --on-accent: #ffffff;
+  --tile-1: #e4dff8;
+  --tile-2: #ececf2;
+  --tile-3: #e2e8f6;
+  --tile-4: #efe3f2;
+  --tile-5: #e4eaf5;
+  --capture-guide: #6a4ad6;
+}
+
+:root[data-theme="light"][data-palette="aurora"] {
+  /* 材质开关：specificity 要压过 style.css 的 :root */
+  --line-strong: #bfc6d3;
+  --panel-radius: 14px;
+  --glow: 0 0 0 1px #6a4ad63d, 0 0 16px #6a4ad61a;
+  --chip: #6a4ad617;
+  --ring-sheen: conic-gradient(from 210deg at 32% 8%,
+    #6a4ad6d9, #3f9be08c 20%, #ffffff00 40%, #ffffff00 62%, #e0629eb3 82%, #6a4ad6d9);
+  --page-deco:
+    radial-gradient(55% 40% at 8% 0%, #8c6eff29, transparent 65%),
+    radial-gradient(45% 40% at 92% 4%, #ff78b41f, transparent 62%);
+  --page-deco-size: auto, auto;
+  --num-font: "SF Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+}
+
+/* 圆角与控件圆角成对给，避免按钮比面板更圆。 */
+:root[data-palette="glass"], :root[data-theme="light"][data-palette="glass"] { --control-radius: 9px; }
+:root[data-palette="mint"], :root[data-theme="light"][data-palette="mint"] { --control-radius: 5px; }
+
+/* 老 WebView2 不支持 backdrop-filter 时，玻璃偏振退化为不透明面板，避免半透明叠成一团。 */
+@supports not (backdrop-filter: blur(1px)) {
+  :root[data-palette="glass"] { --panel: #1b2130; --sidebar: #141a26; --panel-blur: none; }
+  :root[data-theme="light"][data-palette="glass"] { --panel: #ffffff; --sidebar: #f2f6fc; --panel-blur: none; }
+}

@@ -82,6 +82,42 @@ export interface LargeFileList {
 
 export interface TypeShare { category: string; bytes: number; share: number }
 
+/** 构建产物盘点的单条结果。只读，不进入清理。 */
+export interface BuildArtifact {
+  project: string;
+  name: string;
+  kind: string;
+  kind_label: string;
+  path: string;
+  size: number;
+  /** 无法读取的条目数；大于 0 时大小按「约」显示。 */
+  skipped: number;
+  /** 产物内文件的最后修改时间（Unix 毫秒）。 */
+  last_active: number | null;
+  /** 最近 10 分钟有写入，可能正在使用。 */
+  in_use: boolean;
+  /** 判定依据，例如「package.json · Node」。 */
+  evidence: string;
+}
+
+export interface ArtifactReport {
+  root: string;
+  items: BuildArtifact[];
+  total: number;
+  skipped: number;
+  /** 同名但无法确认归属的产物目录数。 */
+  unresolved: number;
+  truncated: boolean;
+  cancelled: boolean;
+  elapsed_ms: number;
+}
+
+export interface ArtifactProgress {
+  directories: number;
+  files: number;
+  current: string;
+}
+
 export interface ScanOptions {
   thresholds: number[];
   default_threshold: number;
@@ -109,6 +145,10 @@ export interface Catalog {
 export interface BatchCleanupResult {
   moved: string[];
   skipped: { path: string; reason: string }[];
+  /** 成功移入废纸篓／回收站条目的逻辑大小之和：文件仍在里面占空间，可还原。 */
+  trashed_bytes: number;
+  /** 真正不再占用磁盘的字节数；只有移入废纸篓一种处置方式时为 0。 */
+  released_bytes: number;
 }
 
 export interface PlanItem {
@@ -144,11 +184,22 @@ export interface CleanupOutcome {
   outcome: 'completed' | 'partial' | 'failed';
   moved: number;
   failed: number;
-  freed_bytes: number;
+  trashed_bytes: number;
+  released_bytes: number;
   message?: string;
 }
 
-export interface CleanupRecordItem { path: string; size: number; risk: string; ok: boolean; reason?: string }
+export interface CleanupRecordItem {
+  path: string;
+  size: number;
+  risk: string;
+  ok: boolean;
+  reason?: string;
+  /** 处置方式：trash = 可恢复；purge = 直接删除。旧记录缺省按 trash 处理。 */
+  disposition?: string;
+  /** 该条目的恢复说明，旧记录可能为空。 */
+  recovery?: string;
+}
 
 export interface CleanupRecord {
   finished_at: number;
@@ -156,7 +207,10 @@ export interface CleanupRecord {
   succeeded: number;
   failed: number;
   skipped: number;
+  /** 历史文件的旧键名，语义是「可恢复大小」，不是已释放的空间。 */
   freed_bytes: number;
+  /** 已释放大小；旧记录缺省为 0。 */
+  released_bytes?: number;
 }
 
 /** 分组固定顺序与中文名；后端目录也会给出同一套键。 */

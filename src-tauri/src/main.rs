@@ -11,6 +11,7 @@ mod scan;
 mod settings;
 mod status;
 mod store;
+mod trends;
 
 use scan::cleanup::{CleanupPlan, PlanItem};
 use scan::{Completeness, Entry, IndexNode, LargeFile, Scan, ScanPhase, ScanProgress, TypeShare};
@@ -137,19 +138,32 @@ struct CleanupOutcome {
     outcome: &'static str,
     moved: usize,
     failed: usize,
-    /// 成功移入废纸篓条目的逻辑大小之和；文件仍在废纸篓里占空间。
-    freed_bytes: u64,
+    /// 成功移入废纸篓／回收站条目的逻辑大小之和；文件仍在废纸篓里占空间，可恢复。
+    trashed_bytes: u64,
+    /// 真正不再占用磁盘的字节数；首版只有移入废纸篓一种处置方式，恒为 0。
+    released_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+}
+
+/// 构建产物盘点：只读，与磁盘、缓存扫描互不影响。
+#[derive(Default)]
+struct ArtifactState {
+    active: bool,
 }
 
 #[derive(Clone, Default)]
 struct AppState {
     session: Arc<Mutex<Session>>,
     cleanup: Arc<Mutex<Option<CleanupSession>>>,
+    artifacts: Arc<Mutex<ArtifactState>>,
+    artifact_cancelled: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     /// 清理会话令牌的单调来源：会话对象本身用完即清，令牌不能跟着归零。
     cleanup_seq: Arc<AtomicU64>,
+    /// 应用趋势正在测量；同时只允许一次，避免重复扫盘。
+    trend_busy: Arc<Mutex<bool>>,
+    trend_cancelled: Arc<AtomicBool>,
 }
 
 fn home(app: &AppHandle) -> Result<PathBuf, String> {
@@ -276,7 +290,8 @@ impl Drop for CleanupGuard {
                 outcome: "failed",
                 moved: 0,
                 failed: 0,
-                freed_bytes: 0,
+                trashed_bytes: 0,
+                released_bytes: 0,
                 message: Some("清理意外终止".into()),
             });
         }
@@ -290,9 +305,6 @@ async fn scan_folder(
     path: Option<String>,
     caches: bool,
 ) -> Result<Scan, String> {
-    if caches && !cfg!(target_os = "macos") {
-        return Err("应用缓存清理目前只支持 macOS".into());
-    }
     let root = match (caches, path) {
         (false, Some(path)) if Path::new(&path).is_absolute() => PathBuf::from(path),
         (false, Some(_)) => return Err("请选择绝对路径".into()),
@@ -333,7 +345,7 @@ async fn scan_folder(
         let sink = move |payload: ScanProgress| publish_progress(&scan_app, &sink_state, payload);
         let mut tracker = scan::Tracker::new(token, Some(&sink));
         if caches {
-            scan::running_bundle_ids().map(|running| {
+            scan::running_apps().map(|running| {
                 let last_sizes = last_cleanup_sizes(&dir);
                 scan::caches_reported(
                     &root,
@@ -562,7 +574,7 @@ async fn scan_related_caches(
         selected
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let result = scan::running_bundle_ids().and_then(|running| {
+        let result = scan::running_apps().and_then(|running| {
             scan::related_caches(
                 &home,
                 &selected,
@@ -584,27 +596,63 @@ async fn scan_related_caches(
     .map_err(|error| error.to_string())?
 }
 
+/// 只读盘点构建产物：识别项目根，测量固定产物目录的大小与最后活动时间。
+#[tauri::command]
+async fn scan_artifacts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<scan::artifacts::ArtifactReport, String> {
+    let root = match path {
+        Some(path) if Path::new(&path).is_absolute() => PathBuf::from(path),
+        Some(_) => return Err("请选择绝对路径".into()),
+        None => home(&app)?,
+    };
+    let state = state.inner().clone();
+    {
+        let mut artifacts = state.artifacts.lock().map_err(|error| error.to_string())?;
+        if artifacts.active {
+            return Err("构建产物盘点正在进行，请稍候".into());
+        }
+        artifacts.active = true;
+    }
+    state.artifact_cancelled.store(false, Ordering::Relaxed);
+    let cancelled = state.artifact_cancelled.clone();
+    let progress_app = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let mut emitted = Instant::now();
+        let mut sink = move |payload: scan::artifacts::Progress| {
+            if emitted.elapsed() < std::time::Duration::from_millis(200) {
+                return;
+            }
+            emitted = Instant::now();
+            let _ = progress_app.emit("artifact-progress", payload);
+        };
+        scan::artifacts::scan(&root, &cancelled, &mut sink)
+    })
+    .await;
+    if let Ok(mut artifacts) = state.artifacts.lock() {
+        artifacts.active = false;
+    }
+    outcome.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn cancel_artifacts(state: State<'_, AppState>) {
+    state.artifact_cancelled.store(true, Ordering::Relaxed);
+}
+
 #[tauri::command]
 fn cancel_scan(state: State<'_, AppState>) {
     state.cancelled.store(true, Ordering::Relaxed);
 }
 
-#[tauri::command]
-fn reveal(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let session = state.session.lock().map_err(|error| error.to_string())?;
-    let known = session.rows.iter().any(|entry| entry.path == path)
-        || session
-            .root
-            .as_ref()
-            .and_then(|root| root.find(&path))
-            .is_some();
-    if !known {
-        return Err("请先扫描这个项目".into());
-    }
+/// 在系统文件管理器里定位一个路径。调用方负责先校验路径来源。
+fn open_in_file_manager(path: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut command = Command::new("/usr/bin/open");
-        command.args(["-R", &path]);
+        command.args(["-R", path]);
         command
     };
     #[cfg(windows)]
@@ -621,14 +669,37 @@ fn reveal(state: State<'_, AppState>, path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn reveal(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let session = state.session.lock().map_err(|error| error.to_string())?;
+    let known = session.rows.iter().any(|entry| entry.path == path)
+        || session
+            .root
+            .as_ref()
+            .and_then(|root| root.find(&path))
+            .is_some();
+    if !known {
+        return Err("请先扫描这个项目".into());
+    }
+    open_in_file_manager(&path)
+}
+
+/// 应用趋势页的定位。路径不在扫描会话里，白名单改用趋势存储里的目录清单。
+#[tauri::command]
+fn reveal_trend_path(app: AppHandle, path: String) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    let store = trends::load(&dir);
+    if !trends::is_known_path(&store, &path) {
+        return Err("这个目录不在趋势记录里，先量一次再定位".into());
+    }
+    open_in_file_manager(&path)
+}
+
+#[tauri::command]
 async fn trash_cache(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
-) -> Result<(), String> {
-    if !cfg!(target_os = "macos") {
-        return Err("应用缓存清理目前只支持 macOS".into());
-    }
+) -> Result<u64, String> {
     let home = home(&app)?;
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -636,8 +707,9 @@ async fn trash_cache(
         if session.active || session.kind != ScanKind::Caches {
             return Err("请先扫描应用缓存".into());
         }
-        let running = scan::running_bundle_ids()?;
-        scan::cleanup::move_cache(&home, &mut session.rows, &path, &running, move_to_trash)
+        let running = scan::running_apps()?;
+        let roots = scan::Roots::resolve(&home);
+        scan::cleanup::move_cache(&roots, &mut session.rows, &path, &running, move_to_trash)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -650,8 +722,8 @@ async fn trash_caches(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<scan::cleanup::BatchResult, String> {
-    if !cfg!(target_os = "macos") || window.label() != "main" {
-        return Err("批量清理仅支持 macOS 主窗口".into());
+    if window.label() != "main" {
+        return Err("批量清理只从主窗口发起".into());
     }
     let home = home(&app)?;
     let state = state.inner().clone();
@@ -660,9 +732,10 @@ async fn trash_caches(
         if session.active || session.kind != ScanKind::Caches {
             return Err("请先扫描应用缓存".into());
         }
-        let running = scan::running_bundle_ids()?;
+        let running = scan::running_apps()?;
+        let roots = scan::Roots::resolve(&home);
         Ok(scan::cleanup::move_batch(
-            &home,
+            &roots,
             &mut session.rows,
             paths,
             &running,
@@ -680,9 +753,6 @@ async fn plan_cleanup(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<CleanupPlan, String> {
-    if !cfg!(target_os = "macos") {
-        return Err("应用缓存清理目前只支持 macOS".into());
-    }
     let home = home(&app)?;
     let dir = data_dir(&app)?;
     let state = state.inner().clone();
@@ -698,7 +768,7 @@ async fn plan_cleanup(
                 store::load_custom_dirs(&dir),
             )
         };
-        let running = scan::running_bundle_ids().unwrap_or_default();
+        let running = scan::running_apps().unwrap_or_default();
         let plan = scan::cleanup::plan_with_custom(
             &home,
             &rows,
@@ -807,6 +877,158 @@ fn cleanup_history(app: AppHandle) -> Result<Vec<store::CleanupRecord>, String> 
     Ok(store::load_history(&data_dir(&app)?))
 }
 
+/// 把设置里的提醒偏好转成判定规则。
+fn alert_rule(settings: &settings::TrendsSetting) -> trends::AlertRule {
+    trends::AlertRule {
+        enabled: settings.alert,
+        threshold: settings.threshold_gb * 1_000_000_000,
+        window_days: settings.window_days as i64,
+    }
+}
+
+/// 有命中且用户打开了通知时发一条系统通知；同一天只发一次。
+/// 通知失败只记日志：页面里的标记仍在，不影响主流程。
+fn notify_alerts(
+    app: &AppHandle,
+    dir: &Path,
+    report: &trends::TrendReport,
+    rule: trends::AlertRule,
+) {
+    if report.alerts.is_empty() {
+        return;
+    }
+    let day = trends::today();
+    if trends::notified_today(dir, day.day) {
+        return;
+    }
+    let names: Vec<String> = report
+        .alerts
+        .iter()
+        .take(3)
+        .map(|alert| {
+            format!(
+                "{} {}",
+                alert.name,
+                crate::trends::growth_label(alert.growth)
+            )
+        })
+        .collect();
+    let rest = report.alerts.len().saturating_sub(names.len());
+    let body = format!(
+        "{} 个应用 {} 天增长超过 {} GB：{}{}",
+        report.alerts.len(),
+        report.alerts[0].window_days,
+        rule.threshold / 1_000_000_000,
+        names.join("、"),
+        if rest > 0 {
+            format!(" 等 {rest} 个")
+        } else {
+            String::new()
+        }
+    );
+    {
+        use tauri_plugin_notification::NotificationExt;
+        if let Err(error) = app
+            .notification()
+            .builder()
+            .title("桌面脉搏 · 应用占用增长")
+            .body(&body)
+            .show()
+        {
+            log::warn!("应用趋势：发送系统通知失败：{error}");
+            return;
+        }
+    }
+    if let Err(error) = trends::mark_notified(dir, day.day) {
+        log::warn!("应用趋势：记录通知日期失败：{error}");
+    }
+}
+
+/// 读取已存的应用趋势快照，不做测量。没有记录时返回空报告。
+#[tauri::command]
+fn app_trends(
+    app: AppHandle,
+    settings: State<'_, settings::SettingsState>,
+) -> Result<trends::TrendReport, String> {
+    let dir = data_dir(&app)?;
+    let store = trends::load(&dir);
+    let rule = settings
+        .snapshot()
+        .map(|snapshot| alert_rule(&snapshot.trends))?;
+    Ok(trends::report(&store, None, &trends::today(), rule))
+}
+
+/// 立即测量一次各应用数据目录的占用，覆盖今天的快照并返回报告。
+#[tauri::command]
+async fn measure_app_trends(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: State<'_, settings::SettingsState>,
+) -> Result<trends::TrendReport, String> {
+    let dir = data_dir(&app)?;
+    let home = home(&app)?;
+    let snapshot = settings.snapshot()?;
+    let rule = alert_rule(&snapshot.trends);
+    let notify = snapshot.trends.notify;
+    let state = state.inner().clone();
+    {
+        let mut busy = state.trend_busy.lock().map_err(|error| error.to_string())?;
+        if *busy {
+            return Err("正在测量应用占用，请稍候".into());
+        }
+        *busy = true;
+    }
+    state.trend_cancelled.store(false, Ordering::Relaxed);
+    let cancelled = state.trend_cancelled.clone();
+    let progress_app = app.clone();
+    let target = dir.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let roots = scan::Roots::resolve(&home);
+        let mut emitted = Instant::now();
+        let mut progress = move |name: &str, bytes: u64| {
+            if emitted.elapsed() < std::time::Duration::from_millis(250) {
+                return;
+            }
+            emitted = Instant::now();
+            let _ = progress_app.emit(
+                "trends-progress",
+                serde_json::json!({ "current": name, "bytes": bytes }),
+            );
+        };
+        let measured = trends::measure(&roots, &cancelled, &mut progress);
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("测量已取消".to_string());
+        }
+        if measured.apps.is_empty() {
+            return Err("没有找到可测量的应用数据目录".to_string());
+        }
+        let day = trends::today();
+        let snapshot = trends::snapshot(day, &measured);
+        let store = trends::Store::record_and_save(&target, snapshot, &measured)?;
+        Ok(trends::report(
+            &store,
+            Some(&measured),
+            &trends::today(),
+            rule,
+        ))
+    })
+    .await;
+    if let Ok(mut busy) = state.trend_busy.lock() {
+        *busy = false;
+    }
+    // 外层是 join 错误，内层是测量/落盘错误，两层都要展开。
+    let report = outcome.map_err(|error| error.to_string())??;
+    if notify {
+        notify_alerts(&app, &dir, &report, rule);
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+fn cancel_trends(state: State<'_, AppState>) {
+    state.trend_cancelled.store(true, Ordering::Relaxed);
+}
+
 #[tauri::command]
 fn cleanup_progress(state: State<'_, AppState>) -> Result<Option<CleanupProgress>, String> {
     let cleanup = state.cleanup.lock().map_err(|error| error.to_string())?;
@@ -821,9 +1043,6 @@ async fn start_cleanup(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<scan::cleanup::BatchResult, String> {
-    if !cfg!(target_os = "macos") {
-        return Err("应用缓存清理目前只支持 macOS".into());
-    }
     let home = home(&app)?;
     let dir = data_dir(&app)?;
     let state = state.inner().clone();
@@ -859,7 +1078,7 @@ async fn start_cleanup(
                 store::load_custom_dirs(&dir),
             )
         };
-        let running = scan::running_bundle_ids().unwrap_or_default();
+        let running = scan::running_apps().unwrap_or_default();
         let plan = scan::cleanup::plan_with_custom(
             &home,
             &rows,
@@ -894,8 +1113,9 @@ async fn start_cleanup(
             }
             let _ = cleanup_app.emit("cleanup-progress", payload);
         };
+        let roots = scan::Roots::resolve(&home);
         let result = scan::cleanup::execute_with_custom(
-            &home,
+            &roots,
             &mut rows,
             &wanted,
             &running,
@@ -910,11 +1130,6 @@ async fn start_cleanup(
         );
         done.set(result.moved.len());
         failed.set(result.skipped.len());
-        let freed_bytes = planned
-            .iter()
-            .filter(|item| result.moved.contains(&item.path))
-            .map(|item| item.size)
-            .sum();
         let record = store::CleanupRecord {
             finished_at: now_millis(),
             items: planned
@@ -929,24 +1144,27 @@ async fn start_cleanup(
                         .iter()
                         .find(|skipped| skipped.path == item.path)
                         .map(|skipped| skipped.reason.clone()),
+                    disposition: "trash".into(),
+                    recovery: item.recovery.clone(),
                 })
                 .collect(),
             succeeded: result.moved.len(),
             failed: result.skipped.len(),
             skipped: plan.blocked.len(),
-            freed_bytes,
+            trashed_bytes: result.trashed_bytes,
+            released_bytes: result.released_bytes,
         };
         let _ = store::append_history(&dir, record);
         if let Ok(mut session) = cleanup_state.session.lock() {
             session.rows = rows;
         }
-        Ok::<_, String>((result, freed_bytes))
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|error| error.to_string())?;
 
     match result {
-        Ok((result, freed_bytes)) => {
+        Ok(result) => {
             let outcome = if result.skipped.is_empty() {
                 "completed"
             } else if result.moved.is_empty() {
@@ -960,7 +1178,8 @@ async fn start_cleanup(
                 outcome,
                 moved: result.moved.len(),
                 failed: result.skipped.len(),
-                freed_bytes,
+                trashed_bytes: result.trashed_bytes,
+                released_bytes: result.released_bytes,
                 message: None,
             });
             Ok(result)
@@ -972,7 +1191,8 @@ async fn start_cleanup(
                 outcome: "failed",
                 moved: 0,
                 failed: 0,
-                freed_bytes: 0,
+                trashed_bytes: 0,
+                released_bytes: 0,
                 message: Some(error.clone()),
             });
             Err(error)
@@ -1056,7 +1276,7 @@ async fn delete_large_files(
             }
             let _ = sink_app.emit("cleanup-progress", payload);
         };
-        let (result, freed_bytes) = scan::cleanup::delete_large_files(
+        let result = scan::cleanup::delete_large_files(
             &home,
             &large_files,
             &wanted,
@@ -1078,24 +1298,27 @@ async fn delete_large_files(
                         .iter()
                         .find(|skipped| skipped.path == item.path)
                         .map(|skipped| skipped.reason.clone()),
+                    disposition: "trash".into(),
+                    recovery: item.recovery.clone(),
                 })
                 .collect(),
             succeeded: result.moved.len(),
             failed: result.skipped.len(),
             skipped: blocked_count,
-            freed_bytes,
+            trashed_bytes: result.trashed_bytes,
+            released_bytes: result.released_bytes,
         };
         let _ = store::append_history(&dir, record);
         if let Ok(mut session) = sink_state.session.lock() {
             session.index_invalid = session.root.is_some();
         }
-        Ok::<_, String>((result, freed_bytes))
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|error| error.to_string())?;
 
     match outcome {
-        Ok((result, freed_bytes)) => {
+        Ok(result) => {
             let outcome = if result.skipped.is_empty() {
                 "completed"
             } else if result.moved.is_empty() {
@@ -1109,7 +1332,8 @@ async fn delete_large_files(
                 outcome,
                 moved: result.moved.len(),
                 failed: result.skipped.len(),
-                freed_bytes,
+                trashed_bytes: result.trashed_bytes,
+                released_bytes: result.released_bytes,
                 message: None,
             });
             Ok(result)
@@ -1121,7 +1345,8 @@ async fn delete_large_files(
                 outcome: "failed",
                 moved: 0,
                 failed: 0,
-                freed_bytes: 0,
+                trashed_bytes: 0,
+                released_bytes: 0,
                 message: Some(error.clone()),
             });
             Err(error)
@@ -1173,17 +1398,28 @@ fn remove_custom_dir(app: AppHandle, path: String) -> Result<Vec<String>, String
 
 #[tauri::command]
 async fn open_trash(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    if !cfg!(target_os = "macos") || window.label() != "main" {
-        return Err("仅支持从 macOS 主窗口打开废纸篓".into());
+    if window.label() != "main" {
+        return Err("只从主窗口打开回收站或废纸篓".into());
     }
-    let path = home(&app)?.join(".Trash");
     tauri::async_runtime::spawn_blocking(move || {
-        let status = Command::new("/usr/bin/open")
-            .arg(path)
-            .status()
-            .map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        let _ = &app;
+        #[cfg(target_os = "macos")]
+        let mut command = {
+            let mut command = Command::new("/usr/bin/open");
+            command.arg(home(&app)?.join(".Trash"));
+            command
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let root = std::env::var_os("SystemRoot").ok_or("找不到 Windows 系统目录")?;
+            let mut command = Command::new(PathBuf::from(root).join("explorer.exe"));
+            command.arg("shell:RecycleBinFolder");
+            command
+        };
+        let status = command.status().map_err(|error| error.to_string())?;
         if !status.success() {
-            return Err("无法打开废纸篓，请在 Finder 中打开".into());
+            return Err("无法打开回收站或废纸篓，请在系统中手动打开".into());
         }
         Ok(())
     })
@@ -1193,7 +1429,7 @@ async fn open_trash(app: AppHandle, window: WebviewWindow) -> Result<(), String>
 
 #[tauri::command]
 fn has_native_tools() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", windows))
 }
 
 #[tauri::command]
@@ -1255,13 +1491,20 @@ macro_rules! handler {
             settings::save_capture_delay,
             settings::save_capture_output,
             settings::pick_save_directory,
+            settings::save_trends_setting,
             scan_folder,
             scan_progress,
             scan_children,
             scan_large_files,
+            reveal_trend_path,
             scan_type_breakdown,
             scan_options,
             scan_related_caches,
+            scan_artifacts,
+            cancel_artifacts,
+            app_trends,
+            measure_app_trends,
+            cancel_trends,
             cancel_scan,
             reveal,
             trash_cache,
@@ -1322,6 +1565,52 @@ fn main() {
             app.manage(settings::SettingsState::new(settings.clone()));
             status::setup(app.handle(), settings.delay.seconds)?;
             capture::setup(app.handle(), &settings);
+            // 点通知回到应用趋势页。注册了 Rust 侧动作处理后，插件才会要求系统回报点击。
+            {
+                use tauri_plugin_notification::NotificationExt;
+                let handle = app.handle().clone();
+                if let Err(error) = app.notification().on_action(move |performed| {
+                    if matches!(performed.action_id(), "tap" | "default") {
+                        status::open_trends(&handle);
+                    }
+                }) {
+                    log::warn!("无法注册通知点击处理：{error}");
+                }
+            }
+            // 应用趋势一天一条快照。启动 45 秒后若今天还没有记录，后台静默测一次；
+            // 失败只记日志，不打扰用户，也不再安排定时器。
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+                    let dir = match data_dir(&handle) {
+                        Ok(dir) => dir,
+                        Err(error) => {
+                            log::warn!("应用趋势：找不到数据目录：{error}");
+                            return;
+                        }
+                    };
+                    let settings = handle
+                        .state::<settings::SettingsState>()
+                        .snapshot()
+                        .unwrap_or_default();
+                    let rule = alert_rule(&settings.trends);
+                    let notify = settings.trends.notify;
+                    let target = dir.clone();
+                    let notify_handle = handle.clone();
+                    let measured = tauri::async_runtime::spawn_blocking(move || {
+                        trends::sweep(&handle, &target, rule)
+                    })
+                    .await;
+                    match measured {
+                        Ok(Some(report)) if notify => {
+                            notify_alerts(&notify_handle, &dir, &report, rule)
+                        }
+                        Ok(_) => {}
+                        Err(error) => log::warn!("应用趋势：后台采样失败：{error}"),
+                    }
+                });
+            }
             log::info!(
                 "桌面脉搏 {} 启动于 {} {}",
                 app.package_info().version,
@@ -1336,6 +1625,7 @@ fn main() {
             capture::drop_pin(window, event);
         })
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 

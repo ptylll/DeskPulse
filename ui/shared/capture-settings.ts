@@ -27,10 +27,19 @@ export interface OutputSetting {
   auto_save: boolean;
 }
 
+/** 应用趋势的提醒偏好；阈值按窗口期增量算，不是当前占用。 */
+export interface TrendsSetting {
+  alert: boolean;
+  notify: boolean;
+  threshold_gb: number;
+  window_days: number;
+}
+
 export interface CaptureSettings {
   shortcut: ShortcutSetting;
   delay: DelaySetting;
   output: OutputSetting;
+  trends: TrendsSetting;
 }
 
 export const defaultShortcut: ShortcutSetting = {
@@ -49,11 +58,23 @@ export const defaultOutput: OutputSetting = {
   auto_save: false,
 };
 
+export const defaultTrends: TrendsSetting = {
+  alert: true,
+  notify: false,
+  threshold_gb: 5,
+  window_days: 7,
+};
+
 export const defaultSettings: CaptureSettings = {
   shortcut: defaultShortcut,
   delay: { enabled: false, seconds: 3 },
   output: defaultOutput,
+  trends: defaultTrends,
 };
+
+/** 阈值与窗口的合法范围；后端 save_trends_setting 仍是最终校验方。 */
+export const trendRange = { min: 1, max: 500 } as const;
+export const trendWindows = [7, 30] as const;
 
 export const delayRange = { min: 1, max: 10 } as const;
 
@@ -124,6 +145,7 @@ function normalize(value: Partial<CaptureSettings> | null | undefined): CaptureS
   const shortcut = { ...defaultShortcut, ...(value?.shortcut ?? {}) };
   const delay = { ...defaultSettings.delay, ...(value?.delay ?? {}) };
   const output = { ...defaultOutput, ...(value?.output ?? {}) };
+  const trends = { ...defaultTrends, ...(value?.trends ?? {}) };
   return {
     shortcut,
     delay: {
@@ -135,6 +157,13 @@ function normalize(value: Partial<CaptureSettings> | null | undefined): CaptureS
       template: output.template?.trim() ? output.template : defaultOutput.template,
       auto_copy: !!output.auto_copy,
       auto_save: !!output.auto_save,
+    },
+    trends: {
+      alert: trends.alert !== false,
+      notify: !!trends.notify,
+      threshold_gb: Math.min(trendRange.max, Math.max(trendRange.min,
+        Math.round(Number(trends.threshold_gb)) || defaultTrends.threshold_gb)),
+      window_days: Number(trends.window_days) === 30 ? 30 : defaultTrends.window_days,
     },
   };
 }
@@ -156,6 +185,11 @@ export async function saveShortcut(shortcut: ShortcutSetting): Promise<CaptureSe
 export async function saveDelay(delay: DelaySetting): Promise<CaptureSettings> {
   await invoke('save_capture_delay', { delay });
   broadcast();
+  return readCaptureSettings();
+}
+
+export async function saveTrends(trends: TrendsSetting): Promise<CaptureSettings> {
+  await invoke('save_trends_setting', { trends });
   return readCaptureSettings();
 }
 

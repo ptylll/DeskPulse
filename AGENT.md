@@ -2,7 +2,7 @@
 
 桌面脉搏（DeskPulse）是一款 macOS 和 Windows 桌面应用。界面使用 Vue 3 和 TypeScript，Tauri 2 负责连接前端与 Rust 后端，Objective-C 桥接代码负责调用 macOS 原生 API。
 
-系统设计、进程与窗口边界、平台契约和迁移计划见 [架构设计](docs/ARCHITECTURE.md)。新增设备互传的方案见 [互传架构](docs/DEVICE-HUB-ARCHITECTURE.md)。截图快捷键与延时截图设置见 [截图设置](docs/CAPTURE-SETTINGS.md)，Windows 截图链路见 [Windows 能力](docs/WINDOWS-PARITY.md)，托盘菜单入口见 [托盘菜单](docs/TRAY-MENU.md)，更新红点与一键更新见 [更新提示](docs/UPDATE-BADGE.md)，标题栏配色见 [窗口标题栏](docs/WINDOW-CHROME.md)。
+系统设计、进程与窗口边界、平台契约和迁移计划见 [架构设计](docs/ARCHITECTURE.md)。新增设备互传的方案见 [互传架构](docs/DEVICE-HUB-ARCHITECTURE.md)。截图快捷键与延时截图设置见 [截图设置](docs/CAPTURE-SETTINGS.md)，Windows 截图链路见 [Windows 能力](docs/WINDOWS-PARITY.md)，托盘菜单入口见 [托盘菜单](docs/TRAY-MENU.md)，更新红点与一键更新见 [更新提示](docs/UPDATE-BADGE.md)，标题栏配色见 [窗口标题栏](docs/WINDOW-CHROME.md)，可切换的科技感配色与材质 token 见 [主题配色](docs/THEME-PALETTES.md)，按天记录的应用占用与增量口径见 [应用趋势](docs/APP-TRENDS.md)，异常增长阈值与提醒见 [趋势提醒](docs/TREND-ALERTS.md)，Windows 应用清理见 [Windows 应用清理](docs/WINDOWS-CLEANUP.md)，清理结果的统计口径见 [清理结果的空间语义](docs/CLEANUP-RESULT.md)，构建产物盘点见 [构建产物盘点](docs/BUILD-ARTIFACTS.md)。
 
 ## 常用命令
 
@@ -33,7 +33,7 @@
 
 先用 `rustup target add <目标>` 安装 Rust 目标，再运行 `npm run build -- --target <目标>`。macOS 双架构包需要同时安装两个 Darwin 目标，并使用支持 arm64 的 Xcode SDK。Windows 打包需要相应架构的 MSVC C++ 工具和 Windows SDK，运行需要 WebView2。Windows 构建覆盖使用 `src-tauri/tauri.windows.conf.json`。
 
-Windows 构建提供磁盘分析、系统状态、天气、互传和截图（全局快捷键、区域选区、当前窗口、主屏幕与固定区域、延时、贴图、复制与保存）。系统框选、OCR、应用缓存清理及 macOS 专用硬件指标仅在 macOS 提供。截图命令层跨平台共用，Windows 的抓屏、剪贴板与全局热键在 `src-tauri/src/capture/win.rs`，按目标平台隔离编译；新增原生依赖时同样按平台拆分。Windows 的「窗口」截图取前台窗口：收起工作台后轮询 `GetForegroundWindow`（最多 3 秒），前台仍属本进程时按 Z 序取第一个其它应用窗口，矩形优先用 `DWMWA_EXTENDED_FRAME_BOUNDS` 并裁到虚拟桌面。
+Windows 构建提供磁盘分析、系统状态、天气、互传、应用清理和截图（全局快捷键、区域选区、当前窗口、主屏幕与固定区域、延时、贴图、复制与保存）。系统框选、OCR 及 macOS 专用硬件指标仅在 macOS 提供。应用清理两端都可用：macOS 走 `Library` 规则与废纸篓，Windows 走 `%LOCALAPPDATA%`、`%APPDATA%`、`%TEMP%` 规则与回收站；Windows 目录身份用卷序列号 + 文件索引，详见 [Windows 应用清理](docs/WINDOWS-CLEANUP.md)。截图命令层跨平台共用，Windows 的抓屏、剪贴板与全局热键在 `src-tauri/src/capture/win.rs`，按目标平台隔离编译；新增原生依赖时同样按平台拆分。Windows 的「窗口」截图取前台窗口：收起工作台后轮询 `GetForegroundWindow`（最多 3 秒），前台仍属本进程时按 Z 序取第一个其它应用窗口，矩形优先用 `DWMWA_EXTENDED_FRAME_BOUNDS` 并裁到虚拟桌面。
 
 `.github/workflows/desktop-build.yml` 可手动运行，也可由 `v*` 标签触发。它使用现有 Tauri 构建入口和 sidecar 钩子生成 macOS 通用 DMG、Windows x64 与 ARM64 NSIS 安装程序，并验证主程序及 sidecar 的架构。工作流从 `src-tauri/target/<目标>/release/bundle/` 上传安装包到 Actions Artifacts。
 
@@ -42,11 +42,14 @@ Windows 构建提供磁盘分析、系统状态、天气、互传和截图（全
 | 功能 | 对应文件或目录 |
 | --- | --- |
 | 主窗口、磁盘分析和缓存清理 | `ui/workspace/WorkspaceApp.vue`、`ui/workspace/storage.ts`、`src-tauri/src/scan/` |
+| 缓存规则、清理守卫与 Windows 目录身份 | `src-tauri/src/scan/cache_rules/`、`src-tauri/src/scan/cleanup.rs`、`src-tauri/src/scan/guard.rs`、`src-tauri/src/scan/win.rs` |
 | 主窗口状态面板和共享状态卡片 | `ui/workspace/DashboardPage.vue`、`ui/shared/StatusCards.vue`、`ui/shared/useStatus.ts`、`src-tauri/src/status/mod.rs` |
+| 应用趋势页、按天快照与增量口径 | `ui/workspace/TrendsPage.vue`、`src-tauri/src/trends.rs` |
+| 趋势提醒阈值、系统通知与去重 | `ui/workspace/SettingsDialog.vue`、`src-tauri/src/settings.rs`、`tauri-plugin-notification` |
 | 应用图标、原生托盘和页面标识 | `src-tauri/icons/`、`ui/shared/brand.ts`、`ui/shared/assets/` |
 | 互传 Tab、版本化状态和后台进程 | `ui/workspace/transfer/`、`ui/shared/device-hub/`、`src-tauri/src/device_hub/`、`crates/device-hub-*/` |
 | 主题偏好和配色 | `ui/shared/theme.ts`、`ui/shared/style.css`、`ui/workspace/WorkspaceApp.vue`、`set_app_theme` |
-| 主窗口「设置」下拉 | `ui/workspace/SettingsMenu.vue`、`ui/workspace/WorkspaceApp.vue` |
+| 主窗口「设置」下拉（macOS）与设置按钮（Windows），以及 `⌘,` / `Ctrl+,` 键盘入口 | `ui/workspace/SettingsMenu.vue`、`ui/workspace/WorkspaceApp.vue` |
 | 菜单栏弹窗和天气 | `ui/monitor/MonitorApp.vue`、`ui/monitor/WeatherPanel.vue`、`src-tauri/src/status/weather.rs` |
 | 截图工作台、选区覆盖层和贴图窗口 | `ui/screenshots/*App.vue`、`ui/screenshots/*-controller.ts`、`src-tauri/src/capture/mod.rs` |
 | 截图设置面板、快捷键与延时配置 | `ui/workspace/SettingsDialog.vue`、`ui/shared/capture-settings.ts`、`src-tauri/src/settings.rs` |
@@ -80,7 +83,7 @@ Tauri 开发与打包钩子通过 `scripts/prepare-device-hub.mjs` 自动准备�
 
 ## 必须保留的行为
 
-- 磁盘分析只读。清理只预览允许列表内的缓存，执行前重新校验选中路径，通过校验后将其移入 macOS 废纸篓。含符号链接的路径和扫描不完整的缓存不可清理。批量清理在 `ui/workspace/CleanupDialog.vue` 预览和勾选，后端通过 `src-tauri/src/scan/cleanup.rs` 逐项处理，并在执行前重新读取运行中的应用。容量口径统一写「已移入废纸篓的逻辑大小」，并说明文件仍占空间、可从废纸篓恢复；默认只勾选安全项，计划含高风险项时必须勾选确认才能执行。
+- 磁盘分析只读。清理只预览允许列表内的缓存，执行前重新校验选中路径，通过校验后将其移入系统废纸篓（Windows 为回收站）。含符号链接/重解析点、跨卷、扫描不完整或目录身份已变化的缓存不可清理。批量清理在 `ui/workspace/CleanupDialog.vue` 预览和勾选，后端通过 `src-tauri/src/scan/cleanup.rs` 逐项处理，并在执行前重新读取运行中的应用。容量口径统一写「已移入废纸篓／回收站的逻辑大小」，并说明文件仍占空间、可从废纸篓或回收站恢复；默认只勾选安全项，计划含高风险项时必须勾选确认才能执行。规则按平台拆在 `src-tauri/src/scan/cache_rules/macos.rs` 与 `windows.rs`，目标由 `Root`（主目录、`%LOCALAPPDATA%`、`%APPDATA%`、`%TEMP%`）解析；Windows 首版只覆盖可重建的已知缓存，失败项逐项给原因，不降级为永久删除。
 - 主窗口、菜单栏和全局快捷键截图先冻结屏幕画面，再切换焦点。工作台的即时区域截图先隐藏工作台，方便截取其他内容。图像命令传输二进制 PNG 数据，OCR 使用 macOS Vision。`ui/screenshots/selection.ts` 只保存上次成功输出的选区坐标与画面尺寸。滚动片段重叠无法确定时保留待拼接图像，由用户输入重叠像素重试。
 - 主窗口状态面板和菜单栏弹窗共用 Rust 采样器。传感器读数不可用时按缺失值处理。监控视图未激活时，前端停止后台轮询。
 - macOS 主窗口右上角的「设置」下拉包含更新、主题、截图和截图设置，并与「选择文件夹…」独立显示。区域截图在菜单收起并绘制后调用 `start_capture_overlay`。两端托盘右键菜单提供更新、主题、截图工作台、区域截图、延时截图和截图设置。更新状态同步到下拉菜单、品牌红点和托盘文案。下拉菜单的「更新…」先展示软件更新对话框，品牌红点仍调用一键更新。
@@ -101,7 +104,7 @@ Tauri 开发与打包钩子通过 `scripts/prepare-device-hub.mjs` 自动准备�
 - 修改前端后，运行类型检查和 Vite 构建。
 - 修改主题后，检查主窗口与状态弹窗同步、重开后保留设置，以及跟随系统时响应系统外观变化。
 - 调整窗口入口后，对照构建产物检查所有窗口的 URL，包括动态创建的贴图窗口。
-- 测试清理和截图时，使用临时测试数据或模拟 IPC。
+- 测试清理和截图时，使用临时测试数据或模拟 IPC。Windows 清理用临时夹具目录走「扫描 → 计划 → 执行」全链路，`cargo test --bin disklens windows_ -- --ignored --nocapture` 可扫描真实主目录核对规则命中。Windows 上验证清理时确认：目标在回收站里可恢复、运行中的应用被跳过、文档与 `AppData` 根目录被守卫拒绝。
 - 修改截图设置后，检查快捷键立即生效、重启后保留，延时秒数与工作台、托盘菜单文案一致。
 - 切换配色或深浅外观后，检查主窗口标题栏颜色同步，重启后仍与主题一致。
 - Windows 上 `cargo test --bin disklens` 会真实抓屏并临时注册/注销全局热键，需要可交互的桌面会话；无桌面的 CI 不要执行截图测试。

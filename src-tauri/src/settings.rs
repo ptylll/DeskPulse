@@ -7,6 +7,10 @@ const SETTINGS_FILE: &str = "capture-settings.json";
 const MIN_DELAY_SECONDS: u64 = 1;
 const MAX_DELAY_SECONDS: u64 = 10;
 const DEFAULT_TEMPLATE: &str = "DeskPulse-{date}-{time}";
+const DEFAULT_TREND_THRESHOLD_GB: u64 = 5;
+const MIN_TREND_THRESHOLD_GB: u64 = 1;
+const MAX_TREND_THRESHOLD_GB: u64 = 500;
+const DEFAULT_TREND_WINDOW_DAYS: u64 = 7;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -89,12 +93,50 @@ impl OutputSetting {
     }
 }
 
+/// 应用趋势的提醒偏好。阈值按窗口期增量算，不是当前占用。
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct TrendsSetting {
+    /// 在应用趋势页标记超过阈值的应用。
+    pub alert: bool,
+    /// 同时发系统通知。默认关，用户主动打开后才会打扰。
+    pub notify: bool,
+    /// 窗口期增量阈值（GB）。
+    pub threshold_gb: u64,
+    /// 比较窗口：7 或 30 天，其他值回落到 7。
+    pub window_days: u64,
+}
+
+impl Default for TrendsSetting {
+    fn default() -> Self {
+        Self {
+            alert: true,
+            notify: false,
+            threshold_gb: DEFAULT_TREND_THRESHOLD_GB,
+            window_days: DEFAULT_TREND_WINDOW_DAYS,
+        }
+    }
+}
+
+impl TrendsSetting {
+    pub fn normalized(mut self) -> Self {
+        self.threshold_gb = self
+            .threshold_gb
+            .clamp(MIN_TREND_THRESHOLD_GB, MAX_TREND_THRESHOLD_GB);
+        if self.window_days != 30 {
+            self.window_days = DEFAULT_TREND_WINDOW_DAYS;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct CaptureSettings {
     pub shortcut: ShortcutSetting,
     pub delay: DelaySetting,
     pub output: OutputSetting,
+    pub trends: TrendsSetting,
 }
 
 impl CaptureSettings {
@@ -104,6 +146,7 @@ impl CaptureSettings {
             .seconds
             .clamp(MIN_DELAY_SECONDS, MAX_DELAY_SECONDS);
         self.output = self.output.normalized();
+        self.trends = self.trends.normalized();
         self
     }
 }
@@ -235,6 +278,28 @@ pub fn save_capture_output(
     Ok(())
 }
 
+#[tauri::command]
+pub fn save_trends_setting(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    trends: TrendsSetting,
+) -> Result<(), String> {
+    let next = {
+        let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
+        settings.trends = trends.normalized();
+        settings.clone()
+    };
+    store(&app, &next)?;
+    log::info!(
+        "保存趋势提醒：标记={} 通知={} 阈值={} GB 窗口={} 天",
+        next.trends.alert,
+        next.trends.notify,
+        next.trends.threshold_gb,
+        next.trends.window_days
+    );
+    Ok(())
+}
+
 /// 选一个保存目录；取消返回 None。
 #[tauri::command]
 pub async fn pick_save_directory(app: AppHandle) -> Result<Option<String>, String> {
@@ -250,7 +315,7 @@ pub async fn pick_save_directory(app: AppHandle) -> Result<Option<String>, Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{CaptureSettings, OutputSetting, DEFAULT_TEMPLATE};
+    use super::{CaptureSettings, OutputSetting, TrendsSetting, DEFAULT_TEMPLATE};
 
     #[test]
     fn older_settings_files_gain_output_defaults() {
@@ -268,6 +333,39 @@ mod tests {
         assert!(settings.output.directory.is_empty());
         assert!(!settings.output.auto_save);
         assert!(!settings.output.auto_copy);
+    }
+
+    #[test]
+    fn trend_threshold_and_window_are_clamped() {
+        let setting = TrendsSetting {
+            threshold_gb: 0,
+            window_days: 12,
+            ..TrendsSetting::default()
+        }
+        .normalized();
+        assert_eq!(setting.threshold_gb, 1, "0 GB 夹到下限");
+        assert_eq!(setting.window_days, 7, "只接受 7 与 30 天");
+
+        let setting = TrendsSetting {
+            threshold_gb: 9_999,
+            window_days: 30,
+            ..TrendsSetting::default()
+        }
+        .normalized();
+        assert_eq!(setting.threshold_gb, 500);
+        assert_eq!(setting.window_days, 30);
+    }
+
+    #[test]
+    fn older_settings_files_without_trends_get_defaults() {
+        let text = r#"{"shortcut":{"enabled":true,"code":"KeyX","meta":true,"shift":true,"alt":false,"ctrl":false}}"#;
+        let settings = serde_json::from_str::<CaptureSettings>(text)
+            .unwrap()
+            .normalized();
+        assert!(settings.trends.alert, "默认标记打开");
+        assert!(!settings.trends.notify, "默认不发系统通知");
+        assert_eq!(settings.trends.threshold_gb, 5);
+        assert_eq!(settings.trends.window_days, 7);
     }
 
     #[test]

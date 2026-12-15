@@ -1,6 +1,6 @@
 # 托盘右键菜单与设置入口
 
-macOS 主窗口右上角提供「设置」下拉菜单。macOS 菜单栏和 Windows 系统托盘也提供右键菜单。
+macOS 主窗口右上角提供「设置」下拉菜单，Windows 主窗口右上角提供「设置」按钮；两端都可用 ⌘, / Ctrl+, 打开同一个设置面板。macOS 菜单栏和 Windows 系统托盘也提供右键菜单。
 
 ## 1. 背景
 
@@ -28,6 +28,17 @@ macOS 主窗口右上角提供「设置」下拉菜单。macOS 菜单栏和 Wind
 
 「选择文件夹…」是磁盘和清理页的独立按钮。可用 Tab 到达「设置」，用 Enter 或空格打开，再用 Tab 选择操作。按 Esc 或点菜单外部可收起。
 
+### Windows 主窗口
+
+Windows 没有下拉的更新、主题和截图入口（更新走标题栏标识，主题和截图走托盘菜单），所以右上角是直通按钮「设置」，点击直接打开 `SettingsDialog.vue`。
+
+| 入口 | 行为 |
+| --- | --- |
+| 右上角「设置」按钮 | 打开快捷键、延时、输出、自启动及诊断设置 |
+| ⌘, / Ctrl+, | 两端都能用键盘打开同一个面板；面板已打开时只复用，不重复 `showModal` |
+
+面板打开后录制新的截图组合键时，`SettingsDialog` 在捕获阶段先拦下按键，不会和 Ctrl+, 抢。
+
 ### 两端托盘右键菜单
 
 ```text
@@ -38,6 +49,7 @@ macOS 主窗口右上角提供「设置」下拉菜单。macOS 菜单栏和 Wind
 区域截图
 延时截图 · N 秒
 截图设置…
+应用趋势…
 退出 桌面脉搏
 ```
 
@@ -52,6 +64,7 @@ macOS 主窗口右上角提供「设置」下拉菜单。macOS 菜单栏和 Wind
 | 区域截图 | 直接进入区域选区（不延时） |
 | 延时截图 · N 秒 | 直接进入区域选区，先等待设置里的秒数 |
 | 截图设置… | 拉起主窗口并派发 `disklens-open-settings`，主窗口打开设置面板 |
+| 应用趋势… | 拉起主窗口并派发 `disklens-open-trends`，主窗口切到应用趋势页 |
 | 退出 桌面脉搏 | 退出应用 |
 
 菜单由 `status::build_menu(app, seconds, update_available)` 统一构造，两端一致；延时秒数变化时 `refresh_capture_menu`、更新状态变化时 `set_update_available` 都会重建菜单，标题跟着变。检测到新版本后该行变为「更新 · 有新版本…」，托盘提示变为「桌面脉搏 · 有新版本」。
@@ -59,7 +72,7 @@ macOS 主窗口右上角提供「设置」下拉菜单。macOS 菜单栏和 Wind
 ## 3. 实现要点
 
 - `UpdateDialog.vue` 不再渲染「更新」按钮，改为 `defineExpose({ open })`；启动时的自动检查逻辑保留。
-- 三个对话框都由主窗口渲染，菜单项只派发事件（`disklens-open-update` / `-theme` / `-settings`），`WorkspaceApp.vue` 监听后调用对应组件的 `open()`。窗口关闭只是隐藏，事件一定有人接收。
+- 三个对话框都由主窗口渲染，菜单项只派发事件（`disklens-open-update` / `-theme` / `-settings` / `-trends`），`WorkspaceApp.vue` 监听后调用对应组件的 `open()` 或 `switchPage('trends')`。系统通知被点击时也走 `disklens-open-trends` 这一个事件。窗口关闭只是隐藏，事件一定有人接收。
 - `SettingsMenu.vue` 负责下拉菜单和键盘交互。`WorkspaceApp.vue` 在 macOS 显示该菜单，复用现有对话框、更新状态和 `start_capture_overlay` 命令。截图等菜单收起后的画面绘制后再请求原生抓屏。
 - `capture_features` 决定工作台按钮的可用性。快捷键提示显示在工作台和菜单栏弹窗内。
 

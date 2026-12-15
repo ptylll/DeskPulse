@@ -3,7 +3,8 @@
   --metric-accent: var(--blue);
   display: grid; grid-template-rows: auto auto 19px auto auto; align-content: start; gap: 6px;
   min-width: 0; padding: 13px 14px 12px; border: 1px solid var(--line);
-  border-radius: 11px; background: linear-gradient(150deg, var(--metric-start), var(--metric-end) 80%);
+  border-radius: calc(var(--panel-radius) - 2px);
+  background: linear-gradient(150deg, var(--metric-start), var(--metric-end) 80%);
 }
 .metric-card[data-color="mint"] { --metric-accent: var(--mint); }
 .metric-card[data-color="amber"] { --metric-accent: var(--amber); }
@@ -14,7 +15,7 @@
 .metric-title { margin: 0; font-size: var(--text-sm); color: var(--heading); font-weight: 650; white-space: nowrap; }
 .metric-icon { color: var(--metric-accent); margin-right: 6px; }
 .metric-tag { color: var(--heading); background: var(--tint); padding: 2px 5px; border-radius: 4px; font-size: var(--text-xxs); white-space: nowrap; }
-.metric-value { font-size: var(--text-hero); line-height: 1.1; white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+.metric-value { font-family: var(--num-font); font-size: var(--text-hero); line-height: 1.1; white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
 .metric-detail { color: var(--muted); min-height: 13px; font-size: var(--text-xs); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .metric-chart { display: flex; align-items: end; gap: 2px; min-height: 0; }
 .metric-chart:empty { background: linear-gradient(transparent 87%, var(--tint) 88%, var(--tint) 93%, transparent 94%); }
