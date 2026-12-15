@@ -125,6 +125,54 @@ Windows 用 `CF_DIB`：把 RGBA 转成自下而上的 BGRX，`GlobalAlloc(GMEM_M
 
 待真机手测（无法在自动化中完成）：按 Ctrl+Shift+X 拉起选区、选区输出比例、粘贴到画图/微信、托盘菜单各截图项、设置面板录制新组合。
 
+## 6. 能力对齐：Windows 补齐 macOS 独有的部分
+
+目标：Windows 不再比 macOS 少功能。本轮补齐的是系统状态硬件指标、截图系统框选与 OCR。
+
+### 6.1 硬件指标（`src-tauri/src/status/win_sensors.rs`）
+
+| 指标 | 来源 | 说明 |
+| --- | --- | --- |
+| GPU 使用率、加速器数量 | PDH `\GPU Engine(*)\Utilization Percentage` | 按 LUID 分组求和，取最繁忙的一块 GPU，和 macOS「显示最繁忙的加速器」一致；速率计数器要两次采集才有值，第一帧按缺失处理 |
+| 电池充电功率 | `CallNtPowerInformation(SystemBatteryState)` 的 `Rate`（毫瓦） | 只在充电时给出，换算成瓦 |
+| CPU 温度 | WMI `MSAcpi_ThermalZoneTemperature` | 系统没暴露热区时保持缺失；`sysinfo` 的 components 仍是第一数据源 |
+| 风扇转速 | WMI `Win32_Fan` 的 `DesiredSpeed` | 多数机器返回 0，过滤后为空 |
+| 电池健康、循环次数 | WMI `BatteryStaticData` + `BatteryFullChargedCapacity` | 健康度按 `100 * FullChargedCapacity / DesignedCapacity`，与 macOS 的 0–100 口径一致 |
+| 机型 | WMI `Win32_ComputerSystem` | 「厂商 + 型号」，写进 `Sensors.model` 定长缓冲 |
+
+WMI 只能通过 PowerShell 询问，单次百毫秒到数秒，因此放在名为 `deskpulse-wmi` 的后台线程：
+
+- 第一次采样时拉起线程，之后每 5 分钟刷新一次；
+- 采样路径只读缓存，不阻塞界面（GPU 与电池功率仍实时读 Win32）；
+- 缓存没回来时 `fan_count = -1`（未知），读过确实没有风扇才是 `0`（无风扇）；
+- WMI 不可用、机器不暴露热区/风扇、没有电池时一律安静缺失，界面显示「—」，不弹错误。
+
+### 6.2 系统框选
+
+Windows 没有 `screencapture -is`。这里用已有的覆盖层选区顶上：工作台点「系统框选」→ `start_capture_overlay` 冻结画面并框选 → 结果经 `disklens-capture-ready` 回到工作台，按当前合成方式落到画布。`capture_features` 的 `system_area` 两端都为真，按钮不再按平台隐藏。
+
+### 6.3 OCR
+
+`Windows.Media.Ocr`（`windows` crate，而非 Win32）链路：
+
+1. PNG 字节写进 `InMemoryRandomAccessStream`，`BitmapDecoder` 解码；
+2. 转成 OCR 要求的 `Bgra8` + 预乘软件位图；超过 `MaxImageDimension` 时先用 `BitmapTransform` 等比缩小；
+3. 识别引擎优先取与**系统界面语言**同主标签的识别语言，其次用户语言配置，最后任意已装语言 —— 只按用户语言配置选会在一部分机器上把中文识别成乱码；
+4. 识别在 `spawn_blocking` 线程上同步等待 WinRT 结果，进线程先 `CoInitializeEx(MTA)`；
+5. 没有可用识别语言时返回可读提示（去系统设置里加语言的 OCR 组件），而不是静默失败。
+
+### 6.4 本轮验证
+
+在本机（Windows 11，Gigabyte B460M 台式机）完成：
+
+- `cargo fmt`、`cargo clippy --all-targets -- -D warnings`、`cargo build` 通过；
+- 单元测试：`win_sensors` 的 LUID 分组、WMI 载荷解析、采样不崩溃，加上原有截图与热键用例共 15 项通过；
+- 实机采样：GPU 使用率 4.66%、识别到 2 个加速器；机型读出 `Gigabyte Technology Co., Ltd. B460MAORUSELITE`；该机无电池、WMI 不提供热区与风扇，相应项按缺失回退；
+- OCR 用脚本生成的中英文样图验证，输出 `DeskPulse OCR 12345 桌面脉搏 文字识别`；
+- `npm run typecheck`、`npm run ui:build` 通过。
+
+待真机手测：笔记本上的温度、风扇、电池健康读数；工作台「识别文字」与「系统框选」按钮的完整流程。
+
 内容由AI生成
 
 ---

@@ -933,6 +933,7 @@ dependencies = [
  "time",
  "tokio",
  "trash",
+ "windows 0.57.0",
  "windows-sys 0.61.2",
 ]
 

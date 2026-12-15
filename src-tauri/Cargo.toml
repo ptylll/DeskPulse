@@ -14,7 +14,10 @@ if-addrs = "0.15"
 tokio.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = ["custom-protocol", "tray-icon", "image-png"] }
+# 不要在这里加上 tauri 的 custom-protocol。它会让 tauri dev 也按发布模式把 ui-dist 内嵌进二进制，
+# 于是 `npm run dev` 在没有 ui-dist 时直接编译失败（frontendDist 路径不存在），也连不上 Vite 开发服务器。
+# 打包时 Tauri CLI 会自动追加 --features tauri/custom-protocol，发布模式无需在此声明。
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 trash = "5"
 sysinfo = { version = "0.33", default-features = false, features = ["system", "disk", "network", "component"] }
@@ -31,15 +34,27 @@ log = "0.4"
 time = { version = "0.3", features = ["local-offset"] }
 
 [target.'cfg(windows)'.dependencies]
+# WinRT（OCR）使用 windows crate；其余 Win32 调用继续走轻量的 windows-sys。
+windows = { version = "0.57", features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
+] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_System_Com",
   "Win32_System_DataExchange",
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_Memory",
   "Win32_System_Ole",
+  "Win32_System_Performance",
   "Win32_System_Power",
   "Win32_System_Threading",
   "Win32_UI_Input_KeyboardAndMouse",

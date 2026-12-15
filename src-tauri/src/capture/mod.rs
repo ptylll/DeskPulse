@@ -782,8 +782,9 @@ pub async fn recognize_capture(request: Request<'_>) -> Result<String, String> {
     let bytes = image_from_request(&request)?;
     #[cfg(windows)]
     {
-        let _ = bytes;
-        Err("Windows 版暂不支持文字识别".into())
+        tauri::async_runtime::spawn_blocking(move || win::recognize_text(&bytes))
+            .await
+            .map_err(|error| error.to_string())?
     }
     #[cfg(target_os = "macos")]
     {

@@ -2,10 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DashboardPage from './DashboardPage.vue';
 import CleanupDialog from './CleanupDialog.vue';
-import ThemeDialog from './ThemeDialog.vue';
-import SettingsDialog from './SettingsDialog.vue';
-import SettingsMenu from './SettingsMenu.vue';
-import UpdateDialog from './UpdateDialog.vue';
+import SettingsCenter from './SettingsCenter.vue';
 import TransferPage from './transfer/TransferPage.vue';
 import TrendsPage from './TrendsPage.vue';
 import BrandMark from '../shared/BrandMark.vue';
@@ -752,17 +749,20 @@ async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
 }
 
 const nativeTools = ref(false);
-const themeDialog = ref<InstanceType<typeof ThemeDialog>>();
-const settingsDialog = ref<InstanceType<typeof SettingsDialog>>();
-const updateDialog = ref<InstanceType<typeof UpdateDialog>>();
+const settingsCenter = ref<InstanceType<typeof SettingsCenter>>();
 const captureErrorDialog = ref<HTMLDialogElement>();
 const captureError = ref('');
 
 const openDashboard = () => switchPage('dashboard');
-const openSettings = () => void settingsDialog.value?.open();
+/** 托盘「设置…」、齿轮按钮与 ⌘, / Ctrl+, 都打开同一个设置中心，默认落在「通用」。 */
+const openSettings = (pane: 'general' | 'theme' | 'capture' | 'alerts' | 'update' = 'general') =>
+  void settingsCenter.value?.open({ pane });
 const openTrends = () => switchPage('trends');
-const openTheme = () => void themeDialog.value?.open();
-const openUpdate = () => void updateDialog.value?.open(true);
+const openTheme = () => void settingsCenter.value?.open({ pane: 'theme' });
+/** 品牌图标红点的一键更新：打开「更新」分组并自动下载安装。 */
+const openUpdate = () => void settingsCenter.value?.open({ pane: 'update', autoInstall: true });
+/** 事件监听器不能把 Event 当成分组参数传进去，单独转一手。 */
+const openSettingsEvent = () => openSettings();
 
 /** 设置面板的键盘入口：macOS ⌘,、Windows Ctrl+,。录制组合键时对话框在捕获阶段先拦住按键，不会和这里抢。 */
 const settingsShortcut = isMac ? '⌘,' : 'Ctrl+,';
@@ -796,7 +796,7 @@ onMounted(() => {
     if (!diskState.value.threshold) diskState.value.threshold = value.default_threshold;
   }).catch(() => {});
   window.addEventListener('disklens-open-status', openDashboard);
-  window.addEventListener('disklens-open-settings', openSettings);
+  window.addEventListener('disklens-open-settings', openSettingsEvent);
   // 托盘「应用趋势…」与点通知都派发这个事件。
   window.addEventListener('disklens-open-trends', openTrends);
   window.addEventListener('disklens-open-theme', openTheme);
@@ -824,7 +824,7 @@ onBeforeUnmount(() => {
   unmounted = true;
   unlisteners.splice(0).forEach(unlisten => unlisten());
   window.removeEventListener('disklens-open-status', openDashboard);
-  window.removeEventListener('disklens-open-settings', openSettings);
+  window.removeEventListener('disklens-open-settings', openSettingsEvent);
   window.removeEventListener('disklens-open-trends', openTrends);
   window.removeEventListener('disklens-open-theme', openTheme);
   window.removeEventListener('disklens-open-update', openUpdate);
@@ -860,15 +860,20 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
       <button id="transfer-tab" :aria-pressed="page === 'transfer'" @click="switchPage('transfer')">互传</button>
     </nav>
     <div class="main-header-actions">
-      <SettingsMenu v-if="isMac" :update-version="updateVersion" @update="updateDialog?.open()"
-        @theme="openTheme" @capture="captureFromSettings" @settings="openSettings" />
-      <button v-else id="settings" type="button" :title="settingsShortcut + ' 打开设置'" @click="openSettings">设置</button>
+      <button id="settings" type="button" class="gear-button" :data-update="hasUpdate || undefined"
+        :aria-label="hasUpdate ? `设置（有新版本 v${updateVersion}）` : '设置'"
+        :title="hasUpdate ? `设置 · 有新版本 v${updateVersion}` : '设置 ' + settingsShortcut"
+        @click="openSettings()">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"
+          stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3.2" />
+          <path d="M19.1 14.4a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.11a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.11a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.11a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.11a1.7 1.7 0 0 0-1.56 1.03Z" />
+        </svg>
+      </button>
       <button v-show="diskVisible" id="choose" class="primary" :disabled="diskBusy" @click="choose">选择文件夹…</button>
     </div>
   </header>
-  <UpdateDialog ref="updateDialog" />
-  <ThemeDialog ref="themeDialog" />
-  <SettingsDialog ref="settingsDialog" />
+  <SettingsCenter ref="settingsCenter" @capture="captureFromSettings" />
   <dialog v-if="isMac" ref="captureErrorDialog" aria-labelledby="capture-error-title">
     <h2 id="capture-error-title">无法开始截图</h2>
     <p role="alert">{{ captureError }}</p>

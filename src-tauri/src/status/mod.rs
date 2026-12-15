@@ -1,4 +1,6 @@
 pub(crate) mod weather;
+#[cfg(windows)]
+mod win_sensors;
 
 use serde::Serialize;
 use std::{
@@ -12,7 +14,7 @@ use std::{
 use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent,
 };
@@ -66,19 +68,42 @@ fn sensors() -> Sensors {
 
 #[cfg(windows)]
 fn sensors() -> Sensors {
+    let reading = win_sensors::read();
+    let mut fans = [-1.0; 8];
+    for (index, rpm) in reading.fans.iter().take(fans.len()).enumerate() {
+        fans[index] = *rpm;
+    }
+    // `Sensors` 是 macOS 原生层的 C 结构，机型用 UTF-8 字节写进定长缓冲，和 `hardware_string` 对应。
+    let mut model = [0 as c_char; 64];
+    let bytes = reading.model.as_bytes();
+    let length = bytes.len().min(model.len().saturating_sub(1));
+    for (slot, byte) in model.iter_mut().zip(bytes.iter().take(length)) {
+        *slot = *byte as c_char;
+    }
     Sensors {
         thermal: -1,
         memory_pressure: -1,
-        gpu_count: -1,
-        fan_count: -1,
-        battery_cycles: -1,
-        gpu_usage: -1.0,
+        gpu_count: reading
+            .gpu_count
+            .and_then(|count| i32::try_from(count).ok())
+            .unwrap_or(-1),
+        // WMI 还没回来时说「未知」，回来确实没有风扇才说「无风扇」。
+        fan_count: if reading.wmi_ready {
+            i32::try_from(reading.fans.len()).unwrap_or(-1)
+        } else {
+            -1
+        },
+        battery_cycles: reading
+            .battery_cycles
+            .and_then(|cycles| i32::try_from(cycles).ok())
+            .unwrap_or(-1),
+        gpu_usage: reading.gpu_usage.unwrap_or(-1.0),
         gpu_temperature: -1.0,
-        battery_health: -1.0,
-        adapter_watts: -1.0,
-        fans: [-1.0; 8],
+        battery_health: reading.battery_health.unwrap_or(-1.0),
+        adapter_watts: reading.adapter_watts.unwrap_or(-1.0),
+        fans,
         interface: [0; 32],
-        model: [0; 64],
+        model,
     }
 }
 
@@ -95,6 +120,17 @@ fn reading(value: f64) -> Option<f64> {
 
 fn count(value: i32) -> Option<u32> {
     value.try_into().ok()
+}
+
+/// CPU 温度的第二数据源。macOS 由 components 与原生传感器覆盖，这里只给 Windows 用 WMI 的热区读数。
+#[cfg(windows)]
+fn platform_cpu_temperature() -> Option<f32> {
+    win_sensors::cached_cpu_temperature().map(|celsius| celsius as f32)
+}
+
+#[cfg(target_os = "macos")]
+fn platform_cpu_temperature() -> Option<f32> {
+    None
 }
 
 #[derive(Clone, Serialize)]
@@ -259,7 +295,7 @@ impl Sampler {
                 })
                 .reduce(f32::max)
         };
-        let cpu_temperature = component_temperature("cpu");
+        let cpu_temperature = component_temperature("cpu").or_else(platform_cpu_temperature);
         let gpu_temperature =
             reading(extra.gpu_temperature).or_else(|| component_temperature("gpu").map(f64::from));
         let volumes = &self.disks;
@@ -432,15 +468,6 @@ fn capture_seconds_label(seconds: u64) -> String {
     format!("延时截图 · {seconds} 秒")
 }
 
-/// 「更新…」在检测到新版本后变成「更新 · 有新版本…」，点一下即开始安装。
-fn update_label(available: bool) -> &'static str {
-    if available {
-        "更新 · 有新版本…"
-    } else {
-        "更新…"
-    }
-}
-
 fn tray_tooltip(available: bool) -> &'static str {
     if available {
         "桌面脉搏 · 有新版本"
@@ -449,14 +476,12 @@ fn tray_tooltip(available: bool) -> &'static str {
     }
 }
 
-fn build_menu(
-    app: &AppHandle,
-    seconds: u64,
-    update_available: bool,
-) -> tauri::Result<Menu<tauri::Wry>> {
+/// 托盘只放「动作」：打开、截图子菜单、应用趋势、设置、退出。
+/// 主题、更新、截图参数都收进主窗口的设置中心，不再在托盘里各占一行。
+fn build_menu(app: &AppHandle, seconds: u64) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(app, "open", "打开 桌面脉搏", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 桌面脉搏", true, None::<&str>)?;
-    let capture = MenuItem::with_id(app, "capture", "截图工作台", true, None::<&str>)?;
+    let workbench = MenuItem::with_id(app, "capture", "截图工作台", true, None::<&str>)?;
     let quick = MenuItem::with_id(app, "quick-capture", "区域截图", true, None::<&str>)?;
     let delayed = MenuItem::with_id(
         app,
@@ -465,31 +490,10 @@ fn build_menu(
         true,
         None::<&str>,
     )?;
-    let update = MenuItem::with_id(
-        app,
-        "update",
-        update_label(update_available),
-        true,
-        None::<&str>,
-    )?;
+    let capture = Submenu::with_items(app, "截图", true, &[&quick, &delayed, &workbench])?;
     let trends = MenuItem::with_id(app, "trends", "应用趋势…", true, None::<&str>)?;
-    let theme = MenuItem::with_id(app, "theme", "主题…", true, None::<&str>)?;
-    let capture_settings =
-        MenuItem::with_id(app, "capture-settings", "截图设置…", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &open,
-            &update,
-            &theme,
-            &capture,
-            &quick,
-            &delayed,
-            &capture_settings,
-            &trends,
-            &quit,
-        ],
-    )?;
+    let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &capture, &trends, &settings, &quit])?;
     Ok(menu)
 }
 
@@ -500,7 +504,7 @@ static UPDATE_AVAILABLE: AtomicBool = AtomicBool::new(false);
 fn refresh_menu(app: &AppHandle) -> Result<(), String> {
     let seconds = MENU_SECONDS.load(Ordering::Relaxed);
     let available = UPDATE_AVAILABLE.load(Ordering::Relaxed);
-    let menu = build_menu(app, seconds, available).map_err(|error| error.to_string())?;
+    let menu = build_menu(app, seconds).map_err(|error| error.to_string())?;
     let tray = app.tray_by_id("status").ok_or("状态栏不可用")?;
     tray.set_menu(Some(menu))
         .map_err(|error| error.to_string())?;
@@ -514,7 +518,7 @@ pub fn refresh_capture_menu(app: &AppHandle, seconds: u64) -> Result<(), String>
     refresh_menu(app)
 }
 
-/// 前端检查到新版本后调用：改菜单文案与提示，不参与是否真的可更新的判断。
+/// 前端检查到新版本后调用：更新托盘提示与红点，不参与是否真的可更新的判断。
 #[tauri::command]
 pub fn set_update_available(app: AppHandle, available: bool) -> Result<(), String> {
     if UPDATE_AVAILABLE.swap(available, Ordering::Relaxed) == available {
@@ -539,7 +543,7 @@ pub fn open_trends(app: &AppHandle) {
 
 pub fn setup(app: &AppHandle, delay_seconds: u64) -> tauri::Result<()> {
     MENU_SECONDS.store(delay_seconds, Ordering::Relaxed);
-    let menu = build_menu(app, delay_seconds, false)?;
+    let menu = build_menu(app, delay_seconds)?;
     let tray = TrayIconBuilder::with_id("status");
     #[cfg(target_os = "macos")]
     let tray = tray.icon_templated(Image::from_bytes(include_bytes!("../../icons/tray.png"))?);
@@ -559,9 +563,7 @@ pub fn setup(app: &AppHandle, delay_seconds: u64) -> tauri::Result<()> {
             }
             "quick-capture" => crate::capture::quick_capture(app.clone(), false),
             "menu-capture" => crate::capture::quick_capture(app.clone(), true),
-            "update" => open_main_panel(app, "disklens-open-update"),
-            "theme" => open_main_panel(app, "disklens-open-theme"),
-            "capture-settings" => open_main_panel(app, "disklens-open-settings"),
+            "settings" => open_main_panel(app, "disklens-open-settings"),
             "trends" => open_main_panel(app, "disklens-open-trends"),
             "quit" => app.exit(0),
             _ => {}
@@ -628,8 +630,6 @@ mod tests {
 
     #[test]
     fn update_state_drives_tray_labels() {
-        assert_eq!(update_label(false), "更新…");
-        assert_eq!(update_label(true), "更新 · 有新版本…");
         assert_eq!(tray_tooltip(false), "桌面脉搏 状态");
         assert_eq!(tray_tooltip(true), "桌面脉搏 · 有新版本");
         assert_eq!(capture_seconds_label(5), "延时截图 · 5 秒");

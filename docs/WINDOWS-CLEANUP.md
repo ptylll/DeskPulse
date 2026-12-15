@@ -77,7 +77,7 @@ pub enum Root { Home, LocalAppData, RoamingAppData, Temp }
 
 ### 2.6 界面
 
-- `has_native_tools` 语义改为「应用清理可用」，两端为真；macOS 专属能力（系统框选、OCR、窗口截图、硬件传感器）继续由各自的能力标记控制。
+- `has_native_tools` 语义改为「应用清理可用」，两端为真；系统框选、OCR 与窗口截图两端都已可用，硬件传感器两端都尽力读取（读不到显示「—」），见 [Windows 能力](WINDOWS-PARITY.md)。
 - 「在 Finder / 文件资源管理器」沿用现有的平台判断；新增 `trashName`（macOS「废纸篓」、Windows「回收站」），结果、确认、说明与历史文案统一引用它。
 - 「打开废纸篓」在 Windows 走 `explorer.exe shell:RecycleBinFolder`。
 

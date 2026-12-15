@@ -1444,13 +1444,13 @@ struct CaptureFeatures {
     system_area: bool,
 }
 
-/// 截图工作台按能力显示按钮：Windows 提供主屏幕、固定区域与当前窗口。
+/// 截图工作台按能力显示按钮：两端都提供区域、当前窗口与系统框选（Windows 用同一个覆盖层选区实现）。
 #[tauri::command]
 fn capture_features() -> CaptureFeatures {
     CaptureFeatures {
-        ocr: cfg!(target_os = "macos"),
+        ocr: true,
         window: true,
-        system_area: cfg!(target_os = "macos"),
+        system_area: true,
     }
 }
 
