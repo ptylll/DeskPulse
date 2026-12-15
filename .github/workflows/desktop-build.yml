@@ -7,7 +7,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   package:
@@ -32,6 +32,10 @@ jobs:
             artifact: DeskPulse-Windows-ARM64
     env:
       RUST_TARGET: ${{ matrix.target }}
+      # 更新签名密钥存在仓库 Secrets 里，构建时由 Tauri 自动为升级包生成 .sig。
+      # 私钥不跟机器走，换任何一台机器（或 CI）都能签出同样的签名。
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
     steps:
       - name: Check out source
@@ -76,13 +80,6 @@ jobs:
             hdiutil verify "$image"
           done
 
-      - name: Archive the macOS updater package
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          bundle_dir="src-tauri/target/$RUST_TARGET/release/bundle/macos"
-          COPYFILE_DISABLE=1 tar -czf "$bundle_dir/DeskPulse.app.tar.gz" -C "$bundle_dir" DeskPulse.app
-
       - name: Upload macOS packages
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -91,6 +88,7 @@ jobs:
           path: |
             src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
             src-tauri/target/${{ matrix.target }}/release/bundle/macos/DeskPulse.app.tar.gz
+            src-tauri/target/${{ matrix.target }}/release/bundle/macos/DeskPulse.app.tar.gz.sig
           if-no-files-found: error
           compression-level: 0
 
@@ -135,6 +133,51 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.artifact }}
-          path: src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe.sig
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    name: Update manifest and draft release
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Collect packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Assemble the update manifest
+        run: |
+          node scripts/prepare-update-release.mjs dist RELEASE-NOTES.md
+          ls -l dist
+
+      - name: Upload the manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: DeskPulse-Update-Manifest
+          path: dist/latest.json
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Create the draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --title "DeskPulse ${TAG#v}" --notes-file RELEASE-NOTES.md
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          echo "Draft release for $TAG now holds every package and latest.json; review it and publish."

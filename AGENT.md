@@ -35,7 +35,16 @@
 
 Windows 构建提供磁盘分析、系统状态、天气、互传、应用清理和截图（全局快捷键、区域选区、系统框选、当前窗口、主屏幕与固定区域、延时、贴图、OCR、复制与保存）。系统状态卡片里的 GPU 使用率、电池功率与健康度、温度、风扇、机型在两端都尽量给出：macOS 走 IOKit/SMC，Windows 走 PDH 性能计数器与 WMI，读不到时保持缺失（界面显示「—」）。应用清理两端都可用：macOS 走 `Library` 规则与废纸篓，Windows 走 `%LOCALAPPDATA%`、`%APPDATA%`、`%TEMP%` 规则与回收站；Windows 目录身份用卷序列号 + 文件索引，详见 [Windows 应用清理](docs/WINDOWS-CLEANUP.md)。截图命令层跨平台共用，Windows 的抓屏、剪贴板与全局热键在 `src-tauri/src/capture/win.rs`，按目标平台隔离编译；新增原生依赖时同样按平台拆分。Windows 的「窗口」截图取前台窗口：收起工作台后轮询 `GetForegroundWindow`（最多 3 秒），前台仍属本进程时按 Z 序取第一个其它应用窗口，矩形优先用 `DWMWA_EXTENDED_FRAME_BOUNDS` 并裁到虚拟桌面。
 
-`.github/workflows/desktop-build.yml` 可手动运行，也可由 `v*` 标签触发。它使用现有 Tauri 构建入口和 sidecar 钩子生成 macOS 通用 DMG、Windows x64 与 ARM64 NSIS 安装程序，并验证主程序及 sidecar 的架构。工作流从 `src-tauri/target/<目标>/release/bundle/` 上传安装包到 Actions Artifacts。
+`.github/workflows/desktop-build.yml` 可手动运行，也可由 `v*` 标签触发。它使用现有 Tauri 构建入口和 sidecar 钩子生成 macOS 通用 DMG、Windows x64 与 ARM64 NSIS 安装程序，并验证主程序及 sidecar 的架构。工作流从 `src-tauri/target/<目标>/release/bundle/` 上传安装包到 Actions Artifacts；`release` job 汇总三个平台的产物、生成 `latest.json`，并为标签对应的版本建立草稿 Release，检查后一键发布即可。
+
+## 更新签名
+
+升级包用 minisign 签名，应用的公钥写在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`，随二进制编译进去；私钥只保存在仓库的 GitHub Actions Secrets 里（`TAURI_SIGNING_PRIVATE_KEY` 存密钥字符串、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 存口令）。
+
+- `bundle.createUpdaterArtifacts` 为 `true`，`tauri build` 在 CI 里用 Secrets 中的密钥自动为每个升级包生成 `.sig`。发布签名因此与具体机器无关：换电脑、换系统都不影响，只要 Secrets 还在就能签出同样的签名。
+- 本地打包时需要自己设 `TAURI_SIGNING_PRIVATE_KEY`（密钥字符串，`signer sign` 只认字符串）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，否则构建报错。
+- 密钥丢失或口令忘记会导致无法再签出可被老版本接受的升级包，届时必须换新密钥并接受一次手动安装。私钥与口令必须在 Secrets 之外另做备份（密码管理器或离线介质），不要提交进仓库。
+- `npm run updater:manifest -- <目录> [说明文件]`：给了密钥就先签再拼清单；没给密钥则要求每个包旁已有 `.sig`（CI 产出的形态），只拼清单。发布说明写在根目录 `RELEASE-NOTES.md`，同时用于 `latest.json` 的 `notes` 与 Release 正文。
 
 ## 源码入口
 
