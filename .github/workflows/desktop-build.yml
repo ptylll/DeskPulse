@@ -157,6 +157,14 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # Artifacts keep the layout below `bundle/`, so macOS files arrive under
+      # `macos/`; flatten one level so the release upload picks up every asset.
+      - name: Flatten the downloads
+        run: |
+          find dist -mindepth 2 -type f -exec mv -f {} dist/ \;
+          find dist -mindepth 1 -type d -empty -delete
+          ls -l dist
+
       - name: Assemble the update manifest
         run: |
           node scripts/prepare-update-release.mjs dist RELEASE-NOTES.md

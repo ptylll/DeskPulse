@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,16 +35,25 @@ const assets = [
 
 const signingKey = process.env.TAURI_SIGNING_PRIVATE_KEY_PATH || process.env.TAURI_SIGNING_PRIVATE_KEY;
 const assetDirectory = resolve(directory);
-for (const [filename] of assets) {
-  const path = join(assetDirectory, filename);
-  if (!existsSync(path) || !statSync(path).isFile()) {
-    throw new Error(`Missing updater package: ${path}`);
+
+/** 从 Actions Artifacts 解出来的目录可能还带着 bundle 下的子目录，按文件名递归找。 */
+function locate(filename) {
+  const direct = join(assetDirectory, filename);
+  if (existsSync(direct) && statSync(direct).isFile()) return direct;
+  const found = readdirSync(assetDirectory, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name === filename)
+    .map(entry => join(entry.parentPath ?? entry.path, entry.name));
+  if (found.length !== 1) {
+    throw new Error(found.length ? `Found ${found.length} copies of ${filename}` : `Missing updater package: ${filename}`);
   }
+  return found[0];
 }
+
+const located = new Map(assets.map(([filename]) => [filename, locate(filename)]));
 
 const platforms = {};
 for (const [filename, ...targets] of assets) {
-  const path = join(assetDirectory, filename);
+  const path = located.get(filename);
   const signaturePath = `${path}.sig`;
   if (signingKey) {
     const result = spawnSync(process.execPath, [cli, 'signer', 'sign', '--app-version', version, path], { stdio: 'inherit' });
