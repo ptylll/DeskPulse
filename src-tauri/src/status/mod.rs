@@ -1,4 +1,6 @@
 pub(crate) mod weather;
+#[cfg(windows)]
+mod win_sensors;
 
 use serde::Serialize;
 use std::{
@@ -66,19 +68,42 @@ fn sensors() -> Sensors {
 
 #[cfg(windows)]
 fn sensors() -> Sensors {
+    let reading = win_sensors::read();
+    let mut fans = [-1.0; 8];
+    for (index, rpm) in reading.fans.iter().take(fans.len()).enumerate() {
+        fans[index] = *rpm;
+    }
+    // `Sensors` 是 macOS 原生层的 C 结构，机型用 UTF-8 字节写进定长缓冲，和 `hardware_string` 对应。
+    let mut model = [0 as c_char; 64];
+    let bytes = reading.model.as_bytes();
+    let length = bytes.len().min(model.len().saturating_sub(1));
+    for (slot, byte) in model.iter_mut().zip(bytes.iter().take(length)) {
+        *slot = *byte as c_char;
+    }
     Sensors {
         thermal: -1,
         memory_pressure: -1,
-        gpu_count: -1,
-        fan_count: -1,
-        battery_cycles: -1,
-        gpu_usage: -1.0,
+        gpu_count: reading
+            .gpu_count
+            .and_then(|count| i32::try_from(count).ok())
+            .unwrap_or(-1),
+        // WMI 还没回来时说「未知」，回来确实没有风扇才说「无风扇」。
+        fan_count: if reading.wmi_ready {
+            i32::try_from(reading.fans.len()).unwrap_or(-1)
+        } else {
+            -1
+        },
+        battery_cycles: reading
+            .battery_cycles
+            .and_then(|cycles| i32::try_from(cycles).ok())
+            .unwrap_or(-1),
+        gpu_usage: reading.gpu_usage.unwrap_or(-1.0),
         gpu_temperature: -1.0,
-        battery_health: -1.0,
-        adapter_watts: -1.0,
-        fans: [-1.0; 8],
+        battery_health: reading.battery_health.unwrap_or(-1.0),
+        adapter_watts: reading.adapter_watts.unwrap_or(-1.0),
+        fans,
         interface: [0; 32],
-        model: [0; 64],
+        model,
     }
 }
 
@@ -95,6 +120,17 @@ fn reading(value: f64) -> Option<f64> {
 
 fn count(value: i32) -> Option<u32> {
     value.try_into().ok()
+}
+
+/// CPU 温度的第二数据源。macOS 由 components 与原生传感器覆盖，这里只给 Windows 用 WMI 的热区读数。
+#[cfg(windows)]
+fn platform_cpu_temperature() -> Option<f32> {
+    win_sensors::cached_cpu_temperature().map(|celsius| celsius as f32)
+}
+
+#[cfg(target_os = "macos")]
+fn platform_cpu_temperature() -> Option<f32> {
+    None
 }
 
 #[derive(Clone, Serialize)]
@@ -259,7 +295,7 @@ impl Sampler {
                 })
                 .reduce(f32::max)
         };
-        let cpu_temperature = component_temperature("cpu");
+        let cpu_temperature = component_temperature("cpu").or_else(platform_cpu_temperature);
         let gpu_temperature =
             reading(extra.gpu_temperature).or_else(|| component_temperature("gpu").map(f64::from));
         let volumes = &self.disks;

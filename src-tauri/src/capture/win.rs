@@ -334,6 +334,152 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     set_clipboard(u32::from(CF_UNICODETEXT), &bytes)
 }
 
+/// Windows 自带 OCR（`Windows.Media.Ocr`）：PNG 字节进，识别出的纯文本出。
+/// 引擎只认 BGRA8 预乘的软件位图，超过 `MaxImageDimension` 的画面先等比缩小再识别。
+pub fn recognize_text(bytes: &[u8]) -> Result<String, String> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+    if bytes.is_empty() {
+        return Err("没有可识别的画面".into());
+    }
+    // 识别在阻塞线程上同步等待 WinRT 异步结果，这里把线程初始化成 MTA。
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let result = ocr_engine_text(bytes).map_err(|error| {
+        let message = error.to_string();
+        if message.contains("no OCR language") {
+            "本机没有可用的文字识别语言包，请在系统设置里添加至少一种语言的 OCR 组件".to_owned()
+        } else {
+            format!("文字识别失败：{message}")
+        }
+    });
+    if initialized {
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
+/// 优先用系统界面语言对应的识别引擎，其次用户语言配置，最后任意已装语言。
+/// 引擎语言不匹配时中文会被识别成乱码，所以不能只依赖 `TryCreateFromUserProfileLanguages`。
+fn ocr_engine() -> windows::core::Result<windows::Media::Ocr::OcrEngine> {
+    use windows::Media::Ocr::OcrEngine;
+
+    if let Some(language) = recognizer_language() {
+        if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&language) {
+            return Ok(engine);
+        }
+    }
+    OcrEngine::TryCreateFromUserProfileLanguages()
+}
+
+fn recognizer_language() -> Option<windows::Globalization::Language> {
+    use windows::Media::Ocr::OcrEngine;
+
+    let languages = OcrEngine::AvailableRecognizerLanguages().ok()?;
+    let count = languages.Size().ok()?;
+    let mut candidates = Vec::new();
+    for index in 0..count {
+        if let Ok(language) = languages.GetAt(index) {
+            candidates.push(language);
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    if let Some(prefix) = ui_language_prefix() {
+        let matched = candidates.iter().find(|language| {
+            language
+                .LanguageTag()
+                .map(|tag| tag.to_string().to_ascii_lowercase().starts_with(&prefix))
+                .unwrap_or(false)
+        });
+        if let Some(language) = matched {
+            return Some(language.clone());
+        }
+    }
+    candidates.into_iter().next()
+}
+
+/// 系统界面语言的主标签，例如 zh-CN → `zh`。
+fn ui_language_prefix() -> Option<String> {
+    use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
+
+    let language_id = unsafe { GetUserDefaultUILanguage() };
+    let mut buffer = [0u16; 85];
+    let written = unsafe {
+        LCIDToLocaleName(
+            u32::from(language_id),
+            buffer.as_mut_ptr(),
+            buffer.len() as i32,
+            0,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    let tag = String::from_utf16_lossy(&buffer[..(written as usize - 1).min(buffer.len())]);
+    Some(
+        tag.split('-')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
+    )
+}
+
+fn ocr_engine_text(bytes: &[u8]) -> windows::core::Result<String> {
+    use windows::{
+        Graphics::Imaging::{
+            BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform,
+            ColorManagementMode, ExifOrientationMode,
+        },
+        Media::Ocr::OcrEngine,
+        Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
+    };
+
+    let stream = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&stream)?;
+    writer.WriteBytes(bytes)?;
+    writer.StoreAsync()?.get()?;
+    writer.FlushAsync()?.get()?;
+    writer.DetachStream()?;
+    stream.Seek(0)?;
+
+    let decoder = BitmapDecoder::CreateAsync(&stream)?.get()?;
+    let limit = OcrEngine::MaxImageDimension().unwrap_or(8192);
+    let (width, height) = (decoder.PixelWidth()?, decoder.PixelHeight()?);
+    let bitmap = if width > limit || height > limit {
+        let scale = f64::from(limit) / f64::from(width.max(height));
+        let transform = BitmapTransform::new()?;
+        transform.SetScaledWidth(((f64::from(width) * scale).round() as u32).max(1))?;
+        transform.SetScaledHeight(((f64::from(height) * scale).round() as u32).max(1))?;
+        decoder
+            .GetSoftwareBitmapTransformedAsync(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Premultiplied,
+                &transform,
+                ExifOrientationMode::IgnoreExifOrientation,
+                ColorManagementMode::DoNotColorManage,
+            )?
+            .get()?
+    } else {
+        decoder
+            .GetSoftwareBitmapConvertedAsync(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Premultiplied,
+            )?
+            .get()?
+    };
+
+    let engine = ocr_engine().map_err(|error| {
+        windows::core::Error::new(
+            windows::core::HRESULT(0x8000_4005u32 as i32),
+            format!("no OCR language: {error}"),
+        )
+    })?;
+    let result = engine.RecognizeAsync(&bitmap)?.get()?;
+    let text = result.Text()?.to_string();
+    Ok(text.trim().to_owned())
+}
+
 pub fn decode_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND);

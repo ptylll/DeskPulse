@@ -372,7 +372,10 @@ export function mountWorkbench(root: HTMLElement): () => void {
     button.onclick = () => run(async () => {
       const mode = button.dataset.capture;
       const delayed = node('delay').checked;
-      if (mode === 'area' && node('combine').value === 'replace') {
+      // Windows 没有 screencapture 的系统级框选，用同一个覆盖层选区顶上；
+      // 「区域」在替换模式下也走覆盖层，两者结果都会经 disklens-capture-ready 回到工作台。
+      const usesOverlay = mode === 'area' || (currentWindow && mode === 'system-area');
+      if (usesOverlay && (mode === 'system-area' || node('combine').value === 'replace')) {
         status(delayed ? delaySeconds + ' 秒后抓屏，请现在展开要截取的菜单' : '正在打开屏幕选区…');
         await call('start_capture_overlay', { delayed });
         status('可继续编辑或开始新截图');
