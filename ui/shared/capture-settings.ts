@@ -190,6 +190,7 @@ export async function saveDelay(delay: DelaySetting): Promise<CaptureSettings> {
 
 export async function saveTrends(trends: TrendsSetting): Promise<CaptureSettings> {
   await invoke('save_trends_setting', { trends });
+  broadcast();
   return readCaptureSettings();
 }
 
@@ -200,16 +201,26 @@ export async function saveOutput(output: OutputSetting): Promise<CaptureSettings
 }
 
 const revisionKey = 'disklens.capture-settings-rev';
+const changeEvent = 'disklens-capture-settings';
 
-/** 其余窗口监听 storage 事件，重新读取设置以刷新快捷键与延时文案。 */
+/**
+ * 通知所有窗口重新读取设置：别的窗口靠 storage 事件，同一个窗口靠自定义事件
+ * （storage 事件只在其它文档里触发）。
+ */
 function broadcast(): void {
   localStorage.setItem(revisionKey, String(Date.now()));
+  window.dispatchEvent(new Event(changeEvent));
 }
 
 export function onCaptureSettingsChange(reload: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
     if (event.key === revisionKey || event.key === null) reload();
   };
+  const onLocal = () => reload();
   window.addEventListener('storage', onStorage);
-  return () => window.removeEventListener('storage', onStorage);
+  window.addEventListener(changeEvent, onLocal);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener(changeEvent, onLocal);
+  };
 }

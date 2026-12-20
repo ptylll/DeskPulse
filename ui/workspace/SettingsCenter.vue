@@ -508,7 +508,7 @@ defineExpose({ open });
               <li><span>托盘菜单</span><small>截图 → 区域截图 · 延时截图 · 截图工作台</small></li>
               <li><span>状态弹窗</span><small>顶部「截图」按钮</small></li>
               <li><span>本面板</span><small><button type="button" id="capture-now" @click="startAreaCapture">立即区域截图</button></small></li>
-              <li><span>截图工作台</span><small>区域、主屏幕、导入图片与延时；窗口截图仅 macOS</small></li>
+              <li><span>截图工作台</span><small>区域、系统框选、窗口、主屏幕、导入图片与延时</small></li>
             </ul>
           </section>
 
